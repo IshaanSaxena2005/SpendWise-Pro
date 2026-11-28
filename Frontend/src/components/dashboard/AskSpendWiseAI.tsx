@@ -3,11 +3,20 @@ import { X, Send, User } from 'lucide-react';
 import { aiAPI } from '../../lib/api';
 import ReactMarkdown from 'react-markdown';
 import { useAuth } from '../../context/AuthContext';
+import { notifyFinanceDataChanged } from '../../lib/financeEvents';
 
 interface Message {
   id: string;
   role: 'user' | 'ai';
   content: string;
+  isError?: boolean;
+  retryText?: string;
+  retryKey?: string;
+}
+
+interface PendingRequest {
+  text: string;
+  idempotencyKey: string;
 }
 
 const PREDEFINED_PROMPTS = [
@@ -47,6 +56,7 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const pendingRequestRef = useRef<PendingRequest | null>(null);
 
   // ── Drag state (kept in refs to avoid re-renders during drag) ──
   const isDraggingRef = useRef(false);
@@ -146,8 +156,24 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
     scrollToBottom();
   }, [messages, isTyping]);
 
-  const handleSend = async (text: string) => {
+  const handleSend = async (text: string, retryKey?: string) => {
     if (!text.trim() || isTyping) return; // block duplicate sends while a reply is in flight
+
+    // Determine request UUID:
+    // 1. Explicit retryKey from "Try again" button
+    // 2. Or reuse pending UUID if the exact same text is being re-sent after failure/timeout
+    // 3. Otherwise generate a brand new UUID v4 for the new logical request
+    let requestKey: string;
+    if (retryKey) {
+      requestKey = retryKey;
+    } else if (pendingRequestRef.current && pendingRequestRef.current.text === text) {
+      requestKey = pendingRequestRef.current.idempotencyKey;
+    } else {
+      requestKey = crypto.randomUUID();
+    }
+
+    // Preserve the pending request state until definitive outcome
+    pendingRequestRef.current = { text, idempotencyKey: requestKey };
 
     const userMsg: Message = { id: crypto.randomUUID(), role: 'user', content: text };
     setMessages(prev => [...prev, userMsg]);
@@ -160,21 +186,34 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
         role: m.role as 'user' | 'ai',
         content: m.content
       }));
-      const response = await aiAPI.chat(text, historyToSend);
+      const response = await aiAPI.chat(text, historyToSend, requestKey);
+      const responseData = response.data;
+
+      // Definitive outcome reached: clear preserved pending request
+      pendingRequestRef.current = null;
+
       const aiMsg: Message = { 
         id: crypto.randomUUID(), 
         role: 'ai', 
-        content: response.data.response 
+        content: responseData.response
       };
       setMessages(prev => [...prev, aiMsg]);
+      // Notify dashboard to refresh data ONLY after confirmed successful expense creation
+      if (responseData.actionExecuted && responseData.actionExecuted.type === 'expense_created') {
+        notifyFinanceDataChanged();
+      }
     } catch {
-        const errorMsg: Message = { 
-          id: crypto.randomUUID(), 
-          role: 'ai', 
-          content: "Sorry, I couldn't process that right now. Please try again in a moment! 🔄" 
-        };
-        setMessages(prev => [...prev, errorMsg]);
-      } finally {
+      // Keep pendingRequestRef.current preserved so re-sending or clicking retry reuses requestKey
+      const errorMsg: Message = {
+        id: crypto.randomUUID(),
+        role: 'ai',
+        content: "Sorry, I couldn't process that right now. Please try again in a moment! 🔄",
+        isError: true,
+        retryText: text,
+        retryKey: requestKey,
+      };
+      setMessages(prev => [...prev, errorMsg]);
+    } finally {
       setIsTyping(false);
     }
   };
@@ -234,18 +273,29 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
                 </div>
                 <div className={`p-3 rounded-2xl text-sm ${msg.role === 'user' ? 'bg-black text-white rounded-tr-sm' : 'bg-white border border-black/5 text-black/80 rounded-tl-sm shadow-sm'}`}>
                   {msg.role === 'ai' ? (
-                    <ReactMarkdown
-                      components={{
-                        p: ({ children }) => <p className="mb-1 last:mb-0">{children}</p>,
-                        strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-                        em: ({ children }) => <em className="italic">{children}</em>,
-                        ul: ({ children }) => <ul className="list-disc list-inside mb-1">{children}</ul>,
-                        ol: ({ children }) => <ol className="list-decimal list-inside mb-1">{children}</ol>,
-                        li: ({ children }) => <li className="ml-1">{children}</li>,
-                      }}
-                    >
-                      {msg.content}
-                    </ReactMarkdown>
+                    <>
+                      <ReactMarkdown
+                        components={{
+                          p: ({ children }) => <p className="mb-1 last:mb-0">{children}</p>,
+                          strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+                          em: ({ children }) => <em className="italic">{children}</em>,
+                          ul: ({ children }) => <ul className="list-disc list-inside mb-1">{children}</ul>,
+                          ol: ({ children }) => <ol className="list-decimal list-inside mb-1">{children}</ol>,
+                          li: ({ children }) => <li className="ml-1">{children}</li>,
+                        }}
+                      >
+                        {msg.content}
+                      </ReactMarkdown>
+                      {msg.isError && msg.retryKey && msg.retryText && (
+                        <button
+                          type="button"
+                          onClick={() => handleSend(msg.retryText!, msg.retryKey)}
+                          className="mt-2 text-xs font-semibold text-violet-600 hover:text-violet-800 underline flex items-center gap-1 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
+                        >
+                          Try again
+                        </button>
+                      )}
+                    </>
                   ) : (
                     msg.content
                   )}

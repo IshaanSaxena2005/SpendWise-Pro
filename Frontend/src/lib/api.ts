@@ -343,8 +343,17 @@ export interface CategorizeResponse {
 }
 
 export const aiAPI = {
-  chat: (query: string, conversationHistory?: Array<{ role: 'user' | 'ai'; content: string }>) =>
-    api.post<{ success: boolean; response: string }>('/ai/chat', { query, conversationHistory }),
+  chat: (
+    query: string,
+    conversationHistory?: Array<{ role: 'user' | 'ai'; content: string }>,
+    idempotencyKey?: string
+  ) =>
+    api.post<{
+      success: boolean;
+      response: string;
+      actionExecuted?: { type: string; data?: unknown } | null;
+      requiresDataRefresh?: boolean;
+    }>('/ai/chat', { query, conversationHistory, idempotencyKey }),
   categorize: (description: string) =>
     api.post<CategorizeResponse>('/ai/categorize', { description }),
 };
