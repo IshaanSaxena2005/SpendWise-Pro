@@ -422,7 +422,7 @@ export function AnalyticsPage() {
                       animationEasing="ease-in-out"
                       filter="url(#pieShadow)"
                     >
-                      {pieData.map((entry, index) => (
+                      {pieData.map((_entry, index) => (
                         <Cell key={`cell-${index}`} fill={`url(#pieGradient-${index})`} />
                       ))}
                     </Pie>

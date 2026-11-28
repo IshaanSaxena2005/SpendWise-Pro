@@ -2,16 +2,11 @@ const axios = require('axios');
 
 const GEMINI_TIMEOUT_MS = 8000;
 // Model ladder (verified live against the Gemini API on 2026-10-03):
-//   gemini-3.6-flash      -> live, primary
+//   gemini-3.7-flash      -> live, primary, reliable reasoning & tool support
+//   gemini-3.6-flash      -> fallback
 //   gemini-flash-latest  -> live, Google's maintained alias (auto-tracks flash)
-//   gemini-3.8-flash     -> live, newest stable flash; Google's own 404 for
-//                           gemini-2.5-flash recommends this model by name
-// gemini-2.5-flash was REMOVED from the end of this ladder: Google now answers
-// 404 MODEL_NOT_FOUND ("no longer available to new users"), so it only added
-// latency to every already-failing request. Free-tier keys get 5 requests per
-// minute per model, and each rung has its own bucket — that is why falling
-// through to a different model on 429 works.
-const GENERATE_MODELS = ['gemini-3.6-flash', 'gemini-flash-latest', 'gemini-3.8-flash'];
+//   gemini-3.8-flash     -> newest stable flash
+const GENERATE_MODELS = ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-flash-latest', 'gemini-3.8-flash'];
 const EMBEDDING_MODEL = 'text-embedding-004';
 const GENERATE_MODEL = GENERATE_MODELS[0];
 
@@ -205,7 +200,16 @@ function cacheSet(key, value) {
  * Never throws for missing key / API failures — returns { ok: false, reason, ... }.
  * Does not validate API key format; only real Google responses decide validity.
  */
-async function generateContent({ prompt, temperature = 0.2, maxOutputTokens = 512, responseMimeType = null, cacheKey = null, timeoutMs = null }) {
+async function generateContent({
+  prompt,
+  contents = null,
+  tools = null,
+  temperature = 0.2,
+  maxOutputTokens = 512,
+  responseMimeType = null,
+  cacheKey = null,
+  timeoutMs = null,
+}) {
   const started = Date.now();
   const apiKey = getApiKey();
 
@@ -218,11 +222,12 @@ async function generateContent({ prompt, temperature = 0.2, maxOutputTokens = 51
       reason: 'MISSING_API_KEY',
       text: null,
       json: null,
+      functionCalls: null,
       durationMs: Date.now() - started,
     };
   }
 
-  if (cacheKey) {
+  if (cacheKey && !tools) {
     const cached = cacheGet(cacheKey);
     if (cached) {
       logGeminiSuccess('generateContent', {
@@ -240,13 +245,30 @@ async function generateContent({ prompt, temperature = 0.2, maxOutputTokens = 51
     }
   }
 
-  const safePrompt = sanitizePromptText(prompt, 8000);
   const generationConfig = {
     temperature,
     maxOutputTokens,
   };
   if (responseMimeType) {
     generationConfig.responseMimeType = responseMimeType;
+  }
+
+  // Build the request contents payload: either structured `contents` array or text `prompt`
+  let requestContents;
+  if (Array.isArray(contents) && contents.length > 0) {
+    requestContents = contents;
+  } else {
+    const safePrompt = sanitizePromptText(prompt, 8000);
+    requestContents = [{ parts: [{ text: safePrompt }] }];
+  }
+
+  const requestBody = {
+    contents: requestContents,
+    generationConfig,
+  };
+
+  if (Array.isArray(tools) && tools.length > 0) {
+    requestBody.tools = tools;
   }
 
   let lastFailure = null;
@@ -256,104 +278,111 @@ async function generateContent({ prompt, temperature = 0.2, maxOutputTokens = 51
     let attempt = 0;
     while (true) {
       attempt++;
-    try {
-      const response = await axios.post(
-        endpoint,
-        {
-          contents: [{ parts: [{ text: safePrompt }] }],
-          generationConfig,
-        },
-        {
-          timeout: timeoutMs || GEMINI_TIMEOUT_MS,
-          headers: { 'Content-Type': 'application/json' },
-        },
-      );
+      try {
+        const response = await axios.post(
+          endpoint,
+          requestBody,
+          {
+            timeout: timeoutMs || GEMINI_TIMEOUT_MS,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
 
-      const text = response?.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      const usageMetadata = response?.data?.usageMetadata || null;
-      const json = extractJsonObject(text);
-      const durationMs = Date.now() - started;
+        const candidate = response?.data?.candidates?.[0];
+        const parts = candidate?.content?.parts || [];
+        const durationMs = Date.now() - started;
+        const usageMetadata = response?.data?.usageMetadata || null;
 
-      if (!text) {
-        const emptyFailure = {
-          reason: 'EMPTY_RESPONSE',
-          httpStatus: response.status,
-          googleStatus: null,
-          googleMessage: 'Empty candidate text',
-          googleError: response.data || null,
-        };
-        logGeminiFailure('generateContent', emptyFailure, durationMs, model);
-        // Reasoning-heavy models can return a 200 with no candidate text when
-        // the output budget is spent on thinking. That is a per-model outcome,
-        // not a dead end: try the next rung instead of failing the request.
-        lastFailure = { ...emptyFailure, model };
-        break;
-      }
+        // Check for function calls in parts
+        const functionCalls = [];
+        let text = '';
+        for (const part of parts) {
+          if (part.functionCall) {
+            functionCalls.push(part.functionCall);
+          }
+          if (typeof part.text === 'string') {
+            text += part.text;
+          }
+        }
+        text = text.trim();
 
-      logGeminiSuccess('generateContent', { model, durationMs, usageMetadata, cached: false });
+        // If there are no function calls and text is empty
+        if (!text && functionCalls.length === 0) {
+          const emptyFailure = {
+            reason: 'EMPTY_RESPONSE',
+            httpStatus: response.status,
+            googleStatus: null,
+            googleMessage: 'Empty candidate text and no function calls',
+            googleError: response.data || null,
+          };
+          logGeminiFailure('generateContent', emptyFailure, durationMs, model);
+          lastFailure = { ...emptyFailure, model };
+          break;
+        }
 
-      const result = {
-        ok: true,
-        reason: null,
-        text,
-        json,
-        durationMs,
-        cached: false,
-        model,
-        usageMetadata,
-      };
+        const json = text ? extractJsonObject(text) : null;
+        logGeminiSuccess('generateContent', { model, durationMs, usageMetadata, cached: false });
 
-      if (cacheKey) {
-        cacheSet(cacheKey, {
+        const result = {
           ok: true,
           reason: null,
           text,
           json,
+          parts,
+          functionCalls: functionCalls.length > 0 ? functionCalls : null,
+          durationMs,
+          cached: false,
           model,
           usageMetadata,
-        });
-      }
+        };
 
-      return result;
-    } catch (err) {
-      const classified = classifyGeminiError(err);
-      lastFailure = { ...classified, model };
-      logGeminiFailure('generateContent', classified, Date.now() - started, model);
-
-      // Missing model -> try the next model in the ladder
-      if (classified.reason === 'MODEL_NOT_FOUND') {
-        break;
-      }
-      // A timeout is per-request, not per-model: this model may simply be slow
-      // or overloaded right now, while another rung answers normally. Fall
-      // through exactly like the 429/503 cases above rather than giving up.
-      if (classified.reason === 'TIMEOUT') {
-        break;
-      }
-      // Quota (429) / transient 503 high-demand: fall through to the next
-      // model (each model has its own quota bucket — a 429 on one does not
-      // imply the other is exhausted); 503 additionally gets one short retry.
-      if (classified.reason === 'QUOTA_EXCEEDED' || classified.httpStatus === 503) {
-        if (classified.httpStatus === 503 && attempt < 2) {
-          await new Promise((resolve) => setTimeout(resolve, 1200));
-          continue;
+        if (cacheKey && !tools) {
+          cacheSet(cacheKey, {
+            ok: true,
+            reason: null,
+            text,
+            json,
+            parts,
+            functionCalls: result.functionCalls,
+            model,
+            usageMetadata,
+          });
         }
-        break;
+
+        return result;
+      } catch (err) {
+        const classified = classifyGeminiError(err);
+        lastFailure = { ...classified, model };
+        logGeminiFailure('generateContent', classified, Date.now() - started, model);
+
+        // Missing model -> try the next model in the ladder
+        if (classified.reason === 'MODEL_NOT_FOUND') {
+          break;
+        }
+        if (classified.reason === 'TIMEOUT') {
+          break;
+        }
+        if (classified.reason === 'QUOTA_EXCEEDED' || classified.httpStatus === 503) {
+          if (classified.httpStatus === 503 && attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+            continue;
+          }
+          break;
+        }
+        return {
+          ok: false,
+          reason: classified.reason,
+          httpStatus: classified.httpStatus,
+          googleStatus: classified.googleStatus,
+          googleMessage: classified.googleMessage,
+          text: null,
+          json: null,
+          functionCalls: null,
+          durationMs: Date.now() - started,
+          cached: false,
+          model,
+        };
       }
-      // Any other failure -> stop entirely (same as previous behavior)
-      return {
-        ok: false,
-        reason: classified.reason,
-        httpStatus: classified.httpStatus,
-        googleStatus: classified.googleStatus,
-        googleMessage: classified.googleMessage,
-        text: null,
-        json: null,
-        durationMs: Date.now() - started,
-        cached: false,
-        model,
-      };
-    }
     }
   }
 
@@ -365,6 +394,7 @@ async function generateContent({ prompt, temperature = 0.2, maxOutputTokens = 51
     googleMessage: lastFailure?.googleMessage || null,
     text: null,
     json: null,
+    functionCalls: null,
     durationMs: Date.now() - started,
     cached: false,
     model: lastFailure?.model || null,
