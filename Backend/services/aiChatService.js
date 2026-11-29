@@ -1401,6 +1401,16 @@ function isTransactionSearchIntent(query) {
   return false;
 }
 
+// ── Phase D: Intent Detection for Edit, Delete, and Recurring ────────────────
+const TRANSACTION_EDIT_RE = /\b(change|update|edit|modify|correct|badal|badlo|karo\s+\d+|change\s+(?:my\s+)?(?:last|latest|\d+)?\s*(?:transaction|expense|category|amount|description|note))\b/i;
+const TRANSACTION_DELETE_RE = /\b(delete|remove|hatao|hata\s+do|cancel|mitao)\b[^.?]*\b(transaction|expense|purchase|kharcha|\d+|pizza|uber|swiggy|petrol|entry)\b/i;
+const RECURRING_MANAGE_RE = /\b(recurring|subscription|cadence|har\s+mahine|every\s+month|sip|rent|netflix|spotify|gym)\b/i;
+
+function isTransactionMutationIntent(query) {
+  if (!query || typeof query !== 'string') return false;
+  return TRANSACTION_EDIT_RE.test(query) || TRANSACTION_DELETE_RE.test(query) || RECURRING_MANAGE_RE.test(query);
+}
+
 /**
  * Two-turn Gemini function-calling flow for AI Agent tools (create_expense, search_transactions).
  *
@@ -1412,7 +1422,17 @@ function isTransactionSearchIntent(query) {
  * to preserve the `thoughtSignature` that Gemini 3.7 requires.
  */
 async function callGeminiChatWithTools(userId, userQuery, userEmail, conversationHistory, clientRequestId = null) {
-  const { executeCreateExpense, executeSearchAndAnalysis, AI_TOOLS } = getAgentModule();
+  const {
+    executeCreateExpense,
+    executeSearchAndAnalysis,
+    executeEditTransaction,
+    prepareDeleteTransaction,
+    executeConfirmDelete,
+    searchRecurringTransactions,
+    executeEditRecurringTransaction,
+    executeToggleRecurringTransaction,
+    AI_TOOLS,
+  } = getAgentModule();
 
   // --- Build category list for the system prompt ---
   let userCategories = '';
@@ -1443,8 +1463,11 @@ Today's date (Asia/Kolkata): ${todayIST}
 User's categories: ${userCategories || 'Food, Shopping, Bills, Travel, Entertainment, Health, Fuel, Salary'}
 
 ## YOUR JOB
-- When the user REPORTS a transaction they spent or earned money on, call the create_expense function.
+- When the user REPORTS a new transaction they spent or earned money on, call the create_expense function.
 - When the user ASKS to view, search, filter, list, or analyse their past transactions or category spending/income (e.g. "show food expenses", "kitna kharcha hua", "petrol expenses", "transactions above 500", "highest spending category", "compare food spending"), call the search_transactions function.
+- When the user wants to EDIT or UPDATE an existing transaction (e.g. "change my 500 food expense to 600", "change yesterday's petrol category to Travel", "update last transaction note"), call the edit_transaction function.
+- When the user wants to DELETE or REMOVE a transaction (e.g. "delete my 500 pizza expense", "delete last transaction"), call the delete_transaction function. If they are confirming a deletion previously asked or providing confirmation, pass confirmed: true or the confirm_token.
+- When the user wants to VIEW, EDIT, or TOGGLE (disable/enable) recurring transactions (e.g. "show my recurring expenses", "disable my Netflix subscription", "update rent to 15000"), call the manage_recurring_transactions function.
 - For all other questions (general queries, greetings, concepts), answer normally in text without calling any function.
 - Mirror the user's language: reply in English, Hindi, or Hinglish matching their input.
 - Never invent category IDs or SQL queries. Use only canonical category names from the user's list above.
@@ -1495,6 +1518,24 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
     toolResult = await executeCreateExpense(userId, userEmail, toolArgs, userQuery);
   } else if (toolName === 'search_transactions') {
     toolResult = await executeSearchAndAnalysis(userId, fc.args || {});
+  } else if (toolName === 'edit_transaction') {
+    toolResult = await executeEditTransaction(userId, userEmail, fc.args || {}, userQuery);
+  } else if (toolName === 'delete_transaction') {
+    const dArgs = fc.args || {};
+    if (dArgs.confirmed === true || dArgs.confirm_token) {
+      toolResult = await executeConfirmDelete(userId, userEmail, dArgs);
+    } else {
+      toolResult = await prepareDeleteTransaction(userId, userEmail, dArgs);
+    }
+  } else if (toolName === 'manage_recurring_transactions') {
+    const rArgs = fc.args || {};
+    if (rArgs.action === 'edit') {
+      toolResult = await executeEditRecurringTransaction(userId, userEmail, rArgs, userQuery);
+    } else if (rArgs.action === 'toggle_status') {
+      toolResult = await executeToggleRecurringTransaction(userId, userEmail, rArgs);
+    } else {
+      toolResult = await searchRecurringTransactions(userId, rArgs);
+    }
   } else {
     return null; // Unknown tool — ignore and fall through
   }
@@ -1531,7 +1572,7 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
     confirmationText = extractChatAnswer(turn2Result.json, turn2Result.text) || '';
   }
 
-  // If search_transactions, package search results for frontend widget
+  // Packaging tool responses for frontend
   if (toolName === 'search_transactions') {
     if (!confirmationText) {
       confirmationText = toolResult.message || 'Here are your transaction search results.';
@@ -1550,6 +1591,61 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
           }
         : null,
       requiresDataRefresh: false, // Read-only search does NOT trigger data refresh
+    };
+  }
+
+  if (toolName === 'edit_transaction') {
+    if (!confirmationText) {
+      confirmationText = toolResult.message || (toolResult.success ? 'Transaction updated successfully.' : 'Failed to update transaction.');
+    }
+    return {
+      response: confirmationText,
+      actionExecuted: toolResult.success
+        ? {
+            type: 'transaction_updated',
+            data: {
+              previous: toolResult.previous,
+              transaction: toolResult.transaction,
+            },
+          }
+        : (toolResult.status === 'ambiguous' ? { type: 'transaction_ambiguous', matches: toolResult.matches } : null),
+      requiresDataRefresh: toolResult.success === true,
+    };
+  }
+
+  if (toolName === 'delete_transaction') {
+    if (!confirmationText) {
+      confirmationText = toolResult.message || (toolResult.deleted ? 'Transaction deleted successfully.' : 'Please confirm deletion.');
+    }
+    return {
+      response: confirmationText,
+      actionExecuted: toolResult.requires_confirmation
+        ? {
+            type: 'delete_confirmation_required',
+            data: {
+              confirm_token: toolResult.confirm_token,
+              transaction: toolResult.transaction,
+            },
+          }
+        : (toolResult.deleted ? { type: 'transaction_deleted', data: toolResult.transaction } : null),
+      requiresDataRefresh: toolResult.deleted === true,
+    };
+  }
+
+  if (toolName === 'manage_recurring_transactions') {
+    if (!confirmationText) {
+      confirmationText = toolResult.message || 'Recurring transaction processed.';
+    }
+    const isMutation = fc.args?.action === 'edit' || fc.args?.action === 'toggle_status';
+    return {
+      response: confirmationText,
+      actionExecuted: toolResult.success
+        ? {
+            type: isMutation ? 'recurring_updated' : 'recurring_list',
+            data: toolResult.recurring_transactions ? { recurring_transactions: toolResult.recurring_transactions } : { recurring: toolResult.recurring },
+          }
+        : (toolResult.status === 'ambiguous' ? { type: 'recurring_ambiguous', matches: toolResult.matches } : null),
+      requiresDataRefresh: isMutation && toolResult.success === true,
     };
   }
 
@@ -1654,6 +1750,29 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
     }
   }
 
+  // ── Agent path: transaction edit, delete, and recurring management ─────────
+  if (isTransactionMutationIntent(safeQuery) && hasGeminiApiKey()) {
+    try {
+      const agentResult = await callGeminiChatWithTools(
+        userId,
+        safeQuery,
+        userEmail,
+        conversationHistory,
+        clientRequestId
+      );
+      if (agentResult) {
+        console.log('[AI Chat]', {
+          source: 'agent_tool_call',
+          actionExecuted: agentResult.actionExecuted?.type || null,
+          durationMs: Date.now() - started,
+        });
+        return agentResult;
+      }
+    } catch (err) {
+      console.error('[AI Chat] mutation tool-call path failed, falling through:', err.message);
+    }
+  }
+
   // Gemini for everything else: finance analysis, general Q&A, Hinglish, follow-ups
   const gemini = await callGeminiChat(userId, safeQuery, conversationHistory);
   if (gemini.ok && gemini.response) {
@@ -1702,5 +1821,6 @@ module.exports = {
   INTENT_PATTERNS,
   isExpenseCreationIntent,
   isTransactionSearchIntent,
+  isTransactionMutationIntent,
   callGeminiChatWithTools,
 };
