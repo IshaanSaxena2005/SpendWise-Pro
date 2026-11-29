@@ -55,6 +55,10 @@ interface Message {
   retryText?: string;
   retryKey?: string;
   searchData?: SearchData;
+  deleteConfirm?: {
+    confirmToken: string;
+    transaction: TransactionItem;
+  };
 }
 
 interface PendingRequest {
@@ -379,17 +383,25 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
       // Definitive outcome reached: clear preserved pending request
       pendingRequestRef.current = null;
 
+      const action = responseData.actionExecuted;
       const aiMsg: Message = { 
         id: crypto.randomUUID(), 
         role: 'ai', 
         content: responseData.response || '',
-        searchData: responseData.actionExecuted?.type === 'transaction_search'
-          ? responseData.actionExecuted.data as SearchData
+        searchData: action?.type === 'transaction_search'
+          ? action.data as SearchData
+          : undefined,
+        deleteConfirm: action?.type === 'delete_confirmation_required'
+          ? {
+              confirmToken: (action.data as any)?.confirm_token,
+              transaction: (action.data as any)?.transaction,
+            }
           : undefined,
       };
       setMessages(prev => [...prev, aiMsg]);
-      // Notify dashboard to refresh data ONLY after confirmed successful expense creation
-      if (responseData.actionExecuted && responseData.actionExecuted.type === 'expense_created') {
+      // Notify dashboard to refresh data after confirmed mutations
+      const mutationTypes = ['expense_created', 'transaction_updated', 'transaction_deleted', 'recurring_updated'];
+      if (action && mutationTypes.includes(action.type)) {
         notifyFinanceDataChanged();
       }
     } catch {
@@ -481,6 +493,31 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
                       {/* Search result card for transaction_search responses */}
                       {msg.searchData && (
                         <SearchResultCard data={msg.searchData} />
+                      )}
+
+                      {/* Explicit Delete Confirmation Widget */}
+                      {msg.deleteConfirm && (
+                        <div className="mt-3 p-3 bg-red-50/80 border border-red-200/80 rounded-xl space-y-2">
+                          <p className="text-xs text-red-800 font-medium">
+                            Delete confirmation requested:
+                          </p>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleSend(`Yes, delete transaction #${msg.deleteConfirm?.transaction?.id}`)}
+                              className="px-3 py-1.5 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 transition cursor-pointer"
+                            >
+                              Yes, Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSend('No, do not delete')}
+                              className="px-3 py-1.5 text-xs font-medium bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
                       )}
                       {msg.isError && msg.retryKey && msg.retryText && (
                         <button
