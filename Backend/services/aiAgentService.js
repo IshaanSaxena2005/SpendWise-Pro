@@ -535,13 +535,169 @@ const AI_TOOLS = [
           },
         },
       },
+      {
+        name: 'edit_transaction',
+        description: 'Edit or update an existing transaction (expense or income). You can identify the transaction by transaction_id, relative_descriptor ("last", "latest"), search_amount, search_description, or search_category_name, and provide one or more updated fields: new_amount, new_category_name, new_description, new_expense_date, or new_transaction_type.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            transaction_id: {
+              type: 'INTEGER',
+              description: 'Optional explicit numeric ID of the transaction to update.',
+            },
+            relative_descriptor: {
+              type: 'STRING',
+              enum: ['last', 'latest'],
+              description: 'Optional relative descriptor such as "last" or "latest" to target the most recent transaction.',
+            },
+            search_amount: {
+              type: 'NUMBER',
+              description: 'Original amount of the transaction to find (e.g. 500 in "change my 500 food expense").',
+            },
+            search_description: {
+              type: 'STRING',
+              description: 'Original description or merchant keyword of the transaction to find (e.g. "petrol", "pizza", "swiggy").',
+            },
+            search_category_name: {
+              type: 'STRING',
+              description: 'Original category name to match (e.g. "Food", "Fuel").',
+            },
+            search_expense_date: {
+              type: 'STRING',
+              description: 'Original date or date keyword (e.g. "yesterday", "2026-11-28").',
+            },
+            new_amount: {
+              type: 'NUMBER',
+              description: 'The updated amount (e.g. 600 in "change 500 to 600").',
+            },
+            new_category_name: {
+              type: 'STRING',
+              description: 'The new category name (e.g. "Travel", "Food").',
+            },
+            new_description: {
+              type: 'STRING',
+              description: 'The new description or note.',
+            },
+            new_expense_date: {
+              type: 'STRING',
+              description: 'The new date in YYYY-MM-DD format or relative date ("today", "yesterday").',
+            },
+            new_transaction_type: {
+              type: 'STRING',
+              enum: ['expense', 'income'],
+              description: 'The updated transaction type ("expense" or "income").',
+            },
+          },
+        },
+      },
+      {
+        name: 'delete_transaction',
+        description: 'Initiate or request deletion of an existing transaction. You can identify the transaction by transaction_id, relative_descriptor ("last", "latest"), search_amount, search_description, or search_category_name. If confirm_token is provided from a previous deletion request, or confirmed is true with transaction_id, the deletion is executed.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            transaction_id: {
+              type: 'INTEGER',
+              description: 'Optional explicit numeric ID of the transaction to delete.',
+            },
+            relative_descriptor: {
+              type: 'STRING',
+              enum: ['last', 'latest'],
+              description: 'Optional relative descriptor such as "last" or "latest" to target the most recent transaction.',
+            },
+            search_amount: {
+              type: 'NUMBER',
+              description: 'Amount of the transaction to delete (e.g. 500 in "delete my 500 pizza expense").',
+            },
+            search_description: {
+              type: 'STRING',
+              description: 'Description or keyword of the transaction to delete (e.g. "pizza", "swiggy").',
+            },
+            search_category_name: {
+              type: 'STRING',
+              description: 'Category name of the transaction to delete.',
+            },
+            confirm_token: {
+              type: 'STRING',
+              description: 'Single-use confirmation token received from a prior prepare deletion response.',
+            },
+            confirmed: {
+              type: 'BOOLEAN',
+              description: 'Explicit confirmation flag indicating the user has verified and agreed to delete.',
+            },
+          },
+        },
+      },
+      {
+        name: 'manage_recurring_transactions',
+        description: 'Search, view, update, or disable/enable recurring transactions and subscription schedules (e.g. "show my recurring expenses", "disable my Netflix recurring expense", "update my rent amount to 15000").',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            action: {
+              type: 'STRING',
+              enum: ['search', 'edit', 'toggle_status'],
+              description: 'Action to perform: "search" (view/list), "edit" (update amount/category/cadence), or "toggle_status" (enable/disable/pause).',
+            },
+            recurring_id: {
+              type: 'INTEGER',
+              description: 'Optional ID of the recurring transaction.',
+            },
+            search_query: {
+              type: 'STRING',
+              description: 'Search keyword matching recurring note or title (e.g. "Netflix", "Rent", "Gym").',
+            },
+            status: {
+              type: 'STRING',
+              enum: ['active', 'disabled', 'all'],
+              description: 'Status filter for search action: "active", "disabled", or "all".',
+            },
+            new_amount: {
+              type: 'NUMBER',
+              description: 'New amount for edit action.',
+            },
+            new_category_name: {
+              type: 'STRING',
+              description: 'New category name for edit action.',
+            },
+            new_description: {
+              type: 'STRING',
+              description: 'New description for edit action.',
+            },
+            new_frequency: {
+              type: 'STRING',
+              enum: ['daily', 'weekly', 'monthly', 'yearly'],
+              description: 'New frequency cadence for edit action.',
+            },
+            enable: {
+              type: 'BOOLEAN',
+              description: 'For toggle_status action: true to enable/resume, false to disable/pause.',
+            },
+          },
+          required: ['action'],
+        },
+      },
     ],
   },
 ];
 
+const { executeEditTransaction } = require('./transactionEditService');
+const { prepareDeleteTransaction, executeConfirmDelete } = require('./transactionDeleteService');
+const {
+  searchRecurringTransactions,
+  executeEditRecurringTransaction,
+  executeToggleRecurringTransaction,
+} = require('./recurringManagementService');
+
 module.exports = {
   executeCreateExpense,
   executeSearchAndAnalysis,
+  executeEditTransaction,
+  prepareDeleteTransaction,
+  executeConfirmDelete,
+  searchRecurringTransactions,
+  executeEditRecurringTransaction,
+  executeToggleRecurringTransaction,
   resolveExpenseDate,
   resolveUserCategory,
   isValidUuidV4,
