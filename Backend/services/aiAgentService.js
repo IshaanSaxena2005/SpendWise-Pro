@@ -449,6 +449,8 @@ async function executeCreateExpense(userId, userEmail, args, originalQuery = '')
 }
 
 // ── Gemini Tool Declarations ──────────────────────────────────────────────
+const { executeSearchAndAnalysis } = require('./transactionSearchService');
+
 const AI_TOOLS = [
   {
     functionDeclarations: [
@@ -487,12 +489,59 @@ const AI_TOOLS = [
           required: ['amount', 'description', 'category_name'],
         },
       },
+      {
+        name: 'search_transactions',
+        description: 'Search, filter, and analyse the authenticated user\'s transaction history and category-wise spending or income. Use this when the user asks to view, search, filter, list, or analyse their past transactions, category totals, spending comparisons, or income.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            category_name: {
+              type: 'STRING',
+              description: 'Optional category name to filter by (e.g. "Food", "Fuel", "Shopping", "Bills", "Travel", "Entertainment", "Health", "Salary").',
+            },
+            start_date: {
+              type: 'STRING',
+              description: 'Optional start date in YYYY-MM-DD format (inclusive).',
+            },
+            end_date: {
+              type: 'STRING',
+              description: 'Optional end date in YYYY-MM-DD format (inclusive).',
+            },
+            transaction_type: {
+              type: 'STRING',
+              enum: ['expense', 'income', 'all'],
+              description: 'Filter by transaction type: "expense", "income", or "all". Defaults to "all".',
+            },
+            min_amount: {
+              type: 'NUMBER',
+              description: 'Optional minimum transaction amount (inclusive).',
+            },
+            max_amount: {
+              type: 'NUMBER',
+              description: 'Optional maximum transaction amount (inclusive).',
+            },
+            search_query: {
+              type: 'STRING',
+              description: 'Optional search keyword to match merchant name, title, or description (e.g. "petrol", "uber", "swiggy", "chole").',
+            },
+            page: {
+              type: 'INTEGER',
+              description: 'Page number for pagination (starts at 1). Defaults to 1.',
+            },
+            limit: {
+              type: 'INTEGER',
+              description: 'Number of transactions to return per page (max 50, defaults to 10).',
+            },
+          },
+        },
+      },
     ],
   },
 ];
 
 module.exports = {
   executeCreateExpense,
+  executeSearchAndAnalysis,
   resolveExpenseDate,
   resolveUserCategory,
   isValidUuidV4,
