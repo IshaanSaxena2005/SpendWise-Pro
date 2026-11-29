@@ -1,9 +1,51 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { X, Send, User } from 'lucide-react';
+import { X, Send, User, ArrowUpRight, ArrowDownRight, ChevronRight } from 'lucide-react';
 import { aiAPI } from '../../lib/api';
 import ReactMarkdown from 'react-markdown';
 import { useAuth } from '../../context/AuthContext';
 import { notifyFinanceDataChanged } from '../../lib/financeEvents';
+
+interface TransactionItem {
+  id: number | string;
+  amount: number;
+  description: string;
+  category_name: string;
+  transaction_type: 'expense' | 'income';
+  expense_date: string;
+}
+
+interface CategoryBreakdownItem {
+  category_name: string;
+  transaction_type: string;
+  total_amount: number;
+  transaction_count: number;
+  average_amount: number;
+}
+
+interface SearchSummary {
+  total_expense?: number;
+  total_income?: number;
+  net_savings?: number;
+  total_transaction_count?: number;
+  overall_average_amount?: number;
+  highest_spending_category?: { category_name: string; amount: number; count: number } | null;
+  lowest_spending_category?: { category_name: string; amount: number; count: number } | null;
+  category_breakdown?: CategoryBreakdownItem[];
+  monthly_comparison?: Array<{ month: string; total_expense: number; total_income: number; net: number; transaction_count: number }>;
+}
+
+interface SearchData {
+  transactions: TransactionItem[];
+  summary: SearchSummary;
+  pagination: {
+    page: number;
+    limit: number;
+    total_count: number;
+    total_pages: number;
+    has_more: boolean;
+  };
+  applied_filters: Record<string, any>;
+}
 
 interface Message {
   id: string;
@@ -12,6 +54,7 @@ interface Message {
   isError?: boolean;
   retryText?: string;
   retryKey?: string;
+  searchData?: SearchData;
 }
 
 interface PendingRequest {
@@ -21,20 +64,164 @@ interface PendingRequest {
 
 const PREDEFINED_PROMPTS = [
   "💰 How much did I spend this month?",
+  "🔍 Show my food expenses",
   "📉 How can I save more next month?",
-  "🏷️ Dish wash liquid kis category mein daalu?",
-  "📊 Mera iss month ka kharcha kitna hai?"
+  "📊 Show my recent transactions",
 ];
 
 const WELCOME_MESSAGE: Message = {
   id: '1',
   role: 'ai',
-  content: "Hey there! 👋 I'm **SpendWise AI** — your personal finance assistant.\n\nI can help you with:\n- 💰 **Spending analysis** — where your money goes\n- 📊 **Budget tracking** — are you on track?\n- 💡 **Savings tips** — practical ways to save more\n- 🧠 **General questions** — ask me anything!\n\nYou can ask in English, Hindi, or Hinglish — whatever feels natural!"
+  content: "Hey there! 👋 I'm **SpendWise AI** — your personal finance assistant.\n\nI can help you with:\n- 💰 **Spending analysis** — where your money goes\n- 🔍 **Transaction search** — filter by category, date, or amount\n- 📊 **Budget tracking** — are you on track?\n- 💡 **Savings tips** — practical ways to save more\n- 🧠 **General questions** — ask me anything!\n\nYou can ask in English, Hindi, or Hinglish — whatever feels natural!"
 };
 
 interface AskSpendWiseAIProps {
   position: { top: number; left: number } | null;
   onPositionChange: (pos: { top: number; left: number } | null) => void;
+}
+
+function SearchResultCard({ data, onPageSelect }: { data: SearchData; onPageSelect?: (page: number) => void }) {
+  const { transactions = [], summary = {}, pagination } = data;
+  const [showAllBreakdown, setShowAllBreakdown] = useState(false);
+
+  const totalExpense = summary.total_expense ?? 0;
+  const totalIncome = summary.total_income ?? 0;
+  const totalCount = pagination?.total_count ?? transactions.length;
+  const breakdown = summary.category_breakdown || [];
+  const visibleBreakdown = showAllBreakdown ? breakdown : breakdown.slice(0, 3);
+
+  return (
+    <div className="mt-2.5 bg-violet-50/70 rounded-xl p-2.5 border border-violet-100 text-xs space-y-2.5">
+      {/* Summary KPI Banner */}
+      <div className="grid grid-cols-2 gap-1.5">
+        {totalExpense > 0 && (
+          <div className="bg-white p-2 rounded-lg border border-black/5 shadow-2xs">
+            <span className="text-[10px] uppercase font-semibold text-gray-700">Total Spent</span>
+            <div className="text-sm font-bold text-rose-600">
+              ₹{totalExpense.toLocaleString('en-IN')}
+            </div>
+          </div>
+        )}
+        {totalIncome > 0 && (
+          <div className="bg-white p-2 rounded-lg border border-black/5 shadow-2xs">
+            <span className="text-[10px] uppercase font-semibold text-gray-700">Total Income</span>
+            <div className="text-sm font-bold text-emerald-600">
+              ₹{totalIncome.toLocaleString('en-IN')}
+            </div>
+          </div>
+        )}
+        <div className="bg-white p-2 rounded-lg border border-black/5 shadow-2xs">
+          <span className="text-[10px] uppercase font-semibold text-gray-700">Transactions</span>
+          <div className="text-sm font-bold text-gray-800">
+            {totalCount}
+          </div>
+        </div>
+        {summary.highest_spending_category && (
+          <div className="bg-white p-2 rounded-lg border border-black/5 shadow-2xs">
+            <span className="text-[10px] uppercase font-semibold text-gray-700">Top Category</span>
+            <div className="text-xs font-bold text-violet-700 truncate" title={summary.highest_spending_category.category_name}>
+              {summary.highest_spending_category.category_name} (₹{summary.highest_spending_category.amount.toLocaleString('en-IN')})
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Category Breakdown Chips */}
+      {breakdown.length > 0 && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[10px] font-semibold text-gray-700 uppercase">
+            <span>Category Breakdown</span>
+            {breakdown.length > 3 && (
+              <button
+                type="button"
+                onClick={() => setShowAllBreakdown(!showAllBreakdown)}
+                className="text-violet-600 hover:text-violet-800 font-medium lowercase flex items-center gap-0.5 cursor-pointer"
+              >
+                {showAllBreakdown ? 'less' : `+${breakdown.length - 3} more`}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {visibleBreakdown.map((cat, idx) => (
+              <span
+                key={idx}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white text-gray-700 border border-violet-200 font-medium text-[10px]"
+              >
+                <span>{cat.category_name}:</span>
+                <span className={cat.transaction_type === 'income' ? 'text-emerald-600 font-semibold' : 'text-gray-900 font-semibold'}>
+                  ₹{cat.total_amount.toLocaleString('en-IN')}
+                </span>
+                <span className="text-[9px] text-gray-600 font-normal">({cat.transaction_count})</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Transactions List */}
+      {transactions.length > 0 ? (
+        <div className="space-y-1 pt-0.5">
+          <div className="text-[10px] font-semibold text-gray-700 uppercase">
+            Transactions ({transactions.length}{pagination?.total_count && pagination.total_count > transactions.length ? ` of ${pagination.total_count}` : ''})
+          </div>
+          <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
+            {transactions.map((t) => {
+              const isIncome = t.transaction_type === 'income';
+              return (
+                <div
+                  key={t.id}
+                  className="flex items-center justify-between p-1.5 bg-white rounded-lg border border-black/5 hover:border-violet-200 transition-colors"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <div className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${isIncome ? 'bg-emerald-100 text-emerald-600' : 'bg-rose-100 text-rose-600'}`}>
+                      {isIncome ? <ArrowUpRight className="w-2.5 h-2.5" /> : <ArrowDownRight className="w-2.5 h-2.5" />}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-medium text-gray-800 truncate leading-tight">
+                        {t.description || t.category_name}
+                      </p>
+                      <div className="flex items-center gap-1 text-[9px] text-gray-600">
+                        <span>{t.expense_date}</span>
+                        <span>•</span>
+                        <span className="bg-gray-100 px-1 rounded text-gray-600 font-medium">
+                          {t.category_name}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className={`text-[11px] font-bold shrink-0 ml-1.5 ${isIncome ? 'text-emerald-600' : 'text-gray-900'}`}>
+                    {isIncome ? '+' : '-'}₹{t.amount.toLocaleString('en-IN')}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="text-center py-2 text-gray-600 text-[11px]">
+          No matching transactions found.
+        </div>
+      )}
+
+      {/* Pagination Bar */}
+      {pagination && pagination.total_pages > 1 && (
+        <div className="flex items-center justify-between pt-1 border-t border-violet-100 text-[10px] text-gray-600">
+          <span>
+            Page {pagination.page} of {pagination.total_pages}
+          </span>
+          {pagination.has_more && onPageSelect && (
+            <button
+              type="button"
+              onClick={() => onPageSelect(pagination.page + 1)}
+              className="text-violet-600 hover:text-violet-800 font-semibold flex items-center gap-0.5 cursor-pointer"
+            >
+              Next page <ChevronRight className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Default bottom-right position: 40px inset keeps the 64px button clear of card */
@@ -195,7 +382,10 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
       const aiMsg: Message = { 
         id: crypto.randomUUID(), 
         role: 'ai', 
-        content: responseData.response
+        content: responseData.response || '',
+        searchData: responseData.actionExecuted?.type === 'transaction_search'
+          ? responseData.actionExecuted.data as SearchData
+          : undefined,
       };
       setMessages(prev => [...prev, aiMsg]);
       // Notify dashboard to refresh data ONLY after confirmed successful expense creation
@@ -267,25 +457,31 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
         <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-[#F8F9FA]">
           {messages.map((msg) => (
             <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-              <div className={`flex gap-3 max-w-[85%] ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
+              <div className={`flex gap-3 ${msg.searchData ? 'max-w-[95%]' : 'max-w-[85%]'} ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
                 <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${msg.role === 'user' ? 'bg-[#F5F5F5] border border-black/5' : 'bg-violet-100 text-violet-600 overflow-hidden'}`}>
                   {msg.role === 'user' ? <User className="w-4 h-4 text-black/50" /> : <img src="/chatbot.png" alt="SpendWise AI" className="w-full h-full object-cover rounded-full" />}
                 </div>
                 <div className={`p-3 rounded-2xl text-sm ${msg.role === 'user' ? 'bg-black text-white rounded-tr-sm' : 'bg-white border border-black/5 text-black/80 rounded-tl-sm shadow-sm'}`}>
                   {msg.role === 'ai' ? (
                     <>
-                      <ReactMarkdown
-                        components={{
-                          p: ({ children }) => <p className="mb-1 last:mb-0">{children}</p>,
-                          strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-                          em: ({ children }) => <em className="italic">{children}</em>,
-                          ul: ({ children }) => <ul className="list-disc list-inside mb-1">{children}</ul>,
-                          ol: ({ children }) => <ol className="list-decimal list-inside mb-1">{children}</ol>,
-                          li: ({ children }) => <li className="ml-1">{children}</li>,
-                        }}
-                      >
-                        {msg.content}
-                      </ReactMarkdown>
+                      {msg.content && (
+                        <ReactMarkdown
+                          components={{
+                            p: ({ children }) => <p className="mb-1 last:mb-0">{children}</p>,
+                            strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+                            em: ({ children }) => <em className="italic">{children}</em>,
+                            ul: ({ children }) => <ul className="list-disc list-inside mb-1">{children}</ul>,
+                            ol: ({ children }) => <ol className="list-decimal list-inside mb-1">{children}</ol>,
+                            li: ({ children }) => <li className="ml-1">{children}</li>,
+                          }}
+                        >
+                          {msg.content}
+                        </ReactMarkdown>
+                      )}
+                      {/* Search result card for transaction_search responses */}
+                      {msg.searchData && (
+                        <SearchResultCard data={msg.searchData} />
+                      )}
                       {msg.isError && msg.retryKey && msg.retryText && (
                         <button
                           type="button"
