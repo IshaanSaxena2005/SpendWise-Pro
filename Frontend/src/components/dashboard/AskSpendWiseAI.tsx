@@ -246,6 +246,8 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
   }, [user?.id]);
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const pendingRequestRef = useRef<PendingRequest | null>(null);
 
@@ -504,17 +506,84 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
                           <div className="flex gap-2">
                             <button
                               type="button"
-                              onClick={() => handleSend(`Yes, delete transaction #${msg.deleteConfirm?.transaction?.id}`)}
-                              className="px-3 py-1.5 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 transition cursor-pointer"
+                              onClick={async () => {
+                                if (deleting) return;
+                                setDeleting(true);
+                                try {
+                                  const res = await aiAPI.confirmDelete(msg.deleteConfirm!.confirmToken);
+                                  if (res.data.success) {
+                                    const successMsg = {
+                                      id: crypto.randomUUID(),
+                                      role: 'ai' as const,
+                                      content: `✅ Transaction #${msg.deleteConfirm!.transaction.id} deleted.`,
+                                    };
+                                    setMessages((prev) => [...prev, successMsg]);
+                                    notifyFinanceDataChanged();
+                                  } else {
+                                    const failMsg = {
+                                      id: crypto.randomUUID(),
+                                      role: 'ai' as const,
+                                      content: res.data.message || 'Failed to delete transaction.',
+                                      isError: true,
+                                    };
+                                    setMessages((prev) => [...prev, failMsg]);
+                                  }
+                                } catch (e: any) {
+                                  const errMsg = {
+                                    id: crypto.randomUUID(),
+                                    role: 'ai' as const,
+                                    content: e?.response?.data?.message || e?.response?.data?.error || 'Failed to delete transaction.',
+                                    isError: true,
+                                  };
+                                  setMessages((prev) => [...prev, errMsg]);
+                                } finally {
+                                  setDeleting(false);
+                                }
+                              }}
+                              disabled={deleting}
+                              className="px-3 py-1.5 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                             >
-                              Yes, Delete
+                              {deleting ? 'Deleting…' : 'Yes, Delete'}
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleSend('No, do not delete')}
-                              className="px-3 py-1.5 text-xs font-medium bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition cursor-pointer"
+                              onClick={async () => {
+                                if (cancelling) return;
+                                setCancelling(true);
+                                try {
+                                  const res = await aiAPI.cancelDelete(msg.deleteConfirm!.confirmToken);
+                                  if (res.data.success) {
+                                    const cancelMsg = {
+                                      id: crypto.randomUUID(),
+                                      role: 'ai' as const,
+                                      content: 'Deletion cancelled.',
+                                    };
+                                    setMessages((prev) => [...prev, cancelMsg]);
+                                  } else {
+                                    const failMsg = {
+                                      id: crypto.randomUUID(),
+                                      role: 'ai' as const,
+                                      content: res.data.message || 'Failed to cancel deletion.',
+                                      isError: true,
+                                    };
+                                    setMessages((prev) => [...prev, failMsg]);
+                                  }
+                                } catch (e: any) {
+                                  const errMsg = {
+                                    id: crypto.randomUUID(),
+                                    role: 'ai' as const,
+                                    content: e?.response?.data?.message || e?.response?.data?.error || 'Failed to cancel deletion.',
+                                    isError: true,
+                                  };
+                                  setMessages((prev) => [...prev, errMsg]);
+                                } finally {
+                                  setCancelling(false);
+                                }
+                              }}
+                              disabled={cancelling}
+                              className="px-3 py-1.5 text-xs font-medium bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                             >
-                              Cancel
+                              {cancelling ? 'Cancelling…' : 'Cancel'}
                             </button>
                           </div>
                         </div>

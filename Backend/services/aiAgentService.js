@@ -621,10 +621,6 @@ const AI_TOOLS = [
               type: 'STRING',
               description: 'Single-use confirmation token received from a prior prepare deletion response.',
             },
-            confirmed: {
-              type: 'BOOLEAN',
-              description: 'Explicit confirmation flag indicating the user has verified and agreed to delete.',
-            },
           },
         },
       },

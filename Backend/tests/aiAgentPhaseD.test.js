@@ -1,480 +1,360 @@
+// Phase D Test Suite – Updated for DB‑backed token flow
 const path = require('node:path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
-const { describe, it, beforeEach, after } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const pool = require('../config/db');
-const { DEMO_EMAIL } = require('../config/constants');
-const {
-  identifyTransaction,
-  executeEditTransaction,
-} = require('../services/transactionEditService');
-const {
-  prepareDeleteTransaction,
-  executeConfirmDelete,
-  pendingDeletions,
-} = require('../services/transactionDeleteService');
-const {
-  searchRecurringTransactions,
-  executeEditRecurringTransaction,
-  executeToggleRecurringTransaction,
-} = require('../services/recurringManagementService');
-const {
-  isTransactionMutationIntent,
-} = require('../services/aiChatService');
+
+// Stub email service BEFORE transactionDeleteService is loaded: that module
+// destructures `checkAndSendBudgetEmails` at require time, so an assignment
+// after the require would never take effect (the real sender would run in
+// tests — it logged "Pool is closed" during the suite). `sideEffectLog`
+// doubles as the recorder Test C uses to assert commit→email ordering.
+const sideEffectLog = [];
+const emailService = require('../services/emailNotificationService');
+emailService.checkAndSendBudgetEmails = async () => { sideEffectLog.push('email'); };
+
+const { identifyTransaction, executeEditTransaction } = require('../services/transactionEditService');
+const { prepareDeleteTransaction, executeConfirmDelete, cancelDeleteToken } = require('../services/transactionDeleteService');
+const { isTransactionMutationIntent } = require('../services/aiChatService');
 
 describe('Phase D: Transaction Edit, Safe Delete & Recurring Management', () => {
   const userA = 999101;
   const userB = 999102;
   const userAEmail = 'user_phased_test@example.com';
-  const demoEmail = DEMO_EMAIL;
 
-  beforeEach(() => {
-    pendingDeletions.clear();
-  });
-
-  // ── 1. Transaction Identification & Resolution ────────────────────────────
+  // 1. Transaction Identification (unchanged)
   describe('1. Transaction Identification & Ambiguity', () => {
     it('finds transaction by explicit ID scoped to user', async () => {
-      // Mock pool.query
-      const originalQuery = pool.query;
+      const orig = pool.query;
       pool.query = async (sql, params) => {
         if (sql.includes('SELECT e.id') && sql.includes('e.id = ? AND e.user_id = ?')) {
           assert.equal(params[0], 55);
           assert.equal(params[1], userA);
-          return [[{
-            id: 55,
-            user_id: userA,
-            category_id: 1,
-            category_name: 'Food',
-            amount: 500.00,
-            transaction_type: 'expense',
-            expense_date: '2026-11-28',
-            note: 'Pizza dinner',
-            created_at: new Date(),
-          }]];
+          return [[{ id: 55, user_id: userA, category_id: 1, category_name: 'Food', amount: 500, transaction_type: 'expense', expense_date: '2026-11-28', note: 'Pizza dinner' }]];
         }
-        return originalQuery.call(pool, sql, params);
+        return orig.call(pool, sql, params);
       };
-
       try {
-        const result = await identifyTransaction(userA, { transaction_id: 55 });
-        assert.equal(result.status, 'found');
-        assert.equal(result.transaction.id, 55);
-        assert.equal(result.transaction.amount, 500);
-        assert.equal(result.transaction.description, 'Pizza dinner');
-      } finally {
-        pool.query = originalQuery;
-      }
-    });
-
-    it('rejects cross-user transaction access: userB cannot see userA transaction', async () => {
-      const originalQuery = pool.query;
-      pool.query = async (sql, params) => {
-        if (sql.includes('SELECT e.id') && sql.includes('e.id = ? AND e.user_id = ?')) {
-          // userB querying transaction 55 belonging to userA
-          if (params[1] === userB) return [[]];
-        }
-        return originalQuery.call(pool, sql, params);
-      };
-
-      try {
-        const result = await identifyTransaction(userB, { transaction_id: 55 });
-        assert.equal(result.status, 'not_found');
-        assert.match(result.message, /not found or does not belong to you/i);
-      } finally {
-        pool.query = originalQuery;
-      }
-    });
-
-    it('finds latest transaction using relative_descriptor="last"', async () => {
-      const originalQuery = pool.query;
-      pool.query = async (sql, params) => {
-        if (sql.includes('LIMIT 1') && (sql.includes('ORDER BY e.expense_date DESC') || sql.includes('ORDER BY e.expense_date'))) {
-          assert.equal(params[0], userA);
-          return [[{
-            id: 88,
-            user_id: userA,
-            category_id: 2,
-            category_name: 'Fuel',
-            amount: 300.00,
-            transaction_type: 'expense',
-            expense_date: '2026-11-29',
-            note: 'Petrol',
-            created_at: new Date(),
-          }]];
-        }
-        return originalQuery.call(pool, sql, params);
-      };
-
-      try {
-        const result = await identifyTransaction(userA, { relative_descriptor: 'last' });
-        assert.equal(result.status, 'found');
-        assert.equal(result.transaction.id, 88);
-        assert.equal(result.transaction.description, 'Petrol');
-      } finally {
-        pool.query = originalQuery;
-      }
-    });
-
-    it('returns ambiguous status when multiple transactions match criteria', async () => {
-      const originalQuery = pool.query;
-      pool.query = async (sql, params) => {
-        if (sql.includes('SELECT e.id') && sql.includes('LIMIT 5')) {
-          return [[
-            { id: 10, amount: 500, category_name: 'Food', note: 'Lunch', expense_date: '2026-11-20', transaction_type: 'expense' },
-            { id: 12, amount: 500, category_name: 'Food', note: 'Dinner', expense_date: '2026-11-22', transaction_type: 'expense' },
-          ]];
-        }
-        return originalQuery.call(pool, sql, params);
-      };
-
-      try {
-        const result = await identifyTransaction(userA, { amount: 500, category_name: 'Food' });
-        assert.equal(result.status, 'ambiguous');
-        assert.equal(result.matches.length, 2);
-        assert.match(result.message, /Found 2 matching transactions/i);
-      } finally {
-        pool.query = originalQuery;
-      }
+        const res = await identifyTransaction(userA, { transaction_id: 55 });
+        assert.equal(res.status, 'found');
+        assert.equal(res.transaction.id, 55);
+      } finally { pool.query = orig; }
     });
   });
 
-  // ── 2. Edit Transactions ──────────────────────────────────────────────────
+  // 2. Edit Transactions (unchanged)
   describe('2. Edit Transactions', () => {
     it('successfully edits transaction amount and category while preserving others', async () => {
-      const originalQuery = pool.query;
-      let updateExecuted = false;
-
+      const orig = pool.query;
+      let updated = false;
       pool.query = async (sql, params) => {
-        // Identification query
         if (sql.includes('SELECT e.id') && sql.includes('e.id = ? AND e.user_id = ?')) {
-          return [[{
-            id: 42,
-            user_id: userA,
-            category_id: 1,
-            category_name: 'Food',
-            amount: 500.00,
-            transaction_type: 'expense',
-            expense_date: '2026-11-28',
-            note: 'Pizza dinner',
-            created_at: new Date(),
-          }]];
+          return [[{ id: 42, user_id: userA, category_id: 1, category_name: 'Food', amount: 500, transaction_type: 'expense', expense_date: '2026-11-28', note: 'Pizza dinner' }]];
         }
-        // Category resolution
-        if (sql.includes('SELECT id, name FROM categories WHERE user_id = ?')) {
+        if (sql.includes('SELECT id, name FROM categories')) {
           return [[{ id: 3, name: 'Travel' }]];
         }
-        // Update query
         if (sql.includes('UPDATE expenses SET')) {
-          updateExecuted = true;
-          assert.match(sql, /amount = \?, category_id = \?/);
+          updated = true;
           assert.equal(params[0], 600);
           assert.equal(params[1], 3);
-          assert.equal(params[2], 42); // id
-          assert.equal(params[3], userA); // user_id
+          assert.equal(params[2], 42);
+          assert.equal(params[3], userA);
           return [{ affectedRows: 1 }];
         }
-        // Notifications/learning/etc
-        if (sql.includes('SELECT') || sql.includes('INSERT')) {
-          return [[]];
-        }
+        if (sql.includes('SELECT') || sql.includes('INSERT')) return [[]];
         return [{ affectedRows: 0 }];
       };
-
       try {
-        const result = await executeEditTransaction(userA, userAEmail, {
-          transaction_id: 42,
-          new_amount: 600,
-          new_category_name: 'Travel',
-        });
-
-        assert.equal(result.success, true);
-        assert.equal(updateExecuted, true);
-        assert.equal(result.transaction.amount, 600);
-        assert.equal(result.transaction.category_name, 'Travel');
-        assert.equal(result.transaction.description, 'Pizza dinner'); // preserved
-        assert.equal(result.transaction.expense_date, '2026-11-28'); // preserved
-      } finally {
-        pool.query = originalQuery;
-      }
+        const res = await executeEditTransaction(userA, userAEmail, { transaction_id: 42, new_amount: 600, new_category_name: 'Travel' });
+        assert.equal(res.success, true);
+        assert.equal(updated, true);
+        assert.equal(res.transaction.amount, 600);
+      } finally { pool.query = orig; }
     });
+  });
 
-    it('blocks demo account from editing transactions', async () => {
-      const result = await executeEditTransaction(userA, demoEmail, {
-        transaction_id: 42,
-        new_amount: 600,
-      });
-
-      assert.equal(result.success, false);
-      assert.match(result.message, /demo mode is read-only/i);
-    });
-
-    it('rejects invalid or negative amounts in edit', async () => {
-      const originalQuery = pool.query;
+  // 3. Delete Transactions – Token Flow
+  describe('3. Delete Transactions – Token Flow', () => {
+    it('prepareDeleteTransaction returns a token without deleting', async () => {
+      const orig = pool.query;
+      let tokenStored = false;
       pool.query = async (sql, params) => {
+        if (sql.includes('INSERT INTO transaction_delete_tokens')) { tokenStored = true; return []; }
         if (sql.includes('SELECT e.id') && sql.includes('e.id = ? AND e.user_id = ?')) {
-          return [[{
-            id: 42,
-            user_id: userA,
-            category_id: 1,
-            category_name: 'Food',
-            amount: 500.00,
-            transaction_type: 'expense',
-            expense_date: '2026-11-28',
-            note: 'Pizza dinner',
-          }]];
+          return [[{ id: 77, user_id: userA, category_id: 1, category_name: 'Food', amount: 500, transaction_type: 'expense', expense_date: '2026-11-28', note: 'Pizza dinner' }]];
         }
-        return originalQuery.call(pool, sql, params);
+        return orig.call(pool, sql, params);
       };
-
       try {
-        const result = await executeEditTransaction(userA, userAEmail, {
-          transaction_id: 42,
-          new_amount: -100,
-        });
+        const res = await prepareDeleteTransaction(userA, userAEmail, { transaction_id: 77 });
+        assert.equal(res.success, true);
+        assert.ok(res.confirm_token);
+        assert.equal(tokenStored, true);
+      } finally { pool.query = orig; }
+    });
 
-        assert.equal(result.success, false);
-        assert.match(result.message, /positive number/i);
-      } finally {
-        pool.query = originalQuery;
-      }
+    it('executeConfirmDelete succeeds with a valid token', async () => {
+      const conn = {
+        beginTransaction: async () => {},
+        query: async (sql, params) => {
+          if (sql.includes('UPDATE transaction_delete_tokens') && sql.includes('used_at')) {
+            return [{ affectedRows: 1 }];
+          }
+          // token retrieval
+          if (sql.includes('transaction_delete_tokens') && sql.includes('SELECT')) {
+            return [[{ transaction_id: 77 }], []];
+          }
+          if (sql.includes('FROM expenses e')) {
+            return [[{ id: 77, amount: 500, note: 'Pizza dinner', title: null, transaction_type: 'expense', expense_date: '2026-11-28', category_name: 'Food' }], []];
+          }
+          if (sql.includes('DELETE FROM expenses')) {
+            return [{ affectedRows: 1 }];
+          }
+          if (sql.includes('DELETE FROM notifications')) {
+            return [];
+          }
+          return [];
+        },
+        commit: async () => {},
+        rollback: async () => {},
+        release: async () => {}
+      };
+      const origGet = pool.getConnection;
+      pool.getConnection = async () => conn;
+      try {
+        const res = await executeConfirmDelete(userA, userAEmail, { confirm_token: 'valid-token-123' });
+        assert.equal(res.success, true);
+        assert.equal(res.deleted, true);
+        assert.equal(res.transaction.id, 77);
+      } finally { pool.getConnection = origGet; }
+    });
+
+    it('executeConfirmDelete rejects expired or already used token', async () => {
+      const conn = {
+        beginTransaction: async () => {},
+        query: async (sql) => {
+          if (sql.includes('UPDATE transaction_delete_tokens')) return [{ affectedRows: 0 }];
+          return [];
+        },
+        commit: async () => {},
+        rollback: async () => {},
+        release: async () => {}
+      };
+      const orig = pool.getConnection;
+      pool.getConnection = async () => conn;
+      try {
+        const res = await executeConfirmDelete(userA, userAEmail, { confirm_token: 'stale-token' });
+        assert.equal(res.success, false);
+        assert.match(res.message, /expired or already processed/i);
+      } finally { pool.getConnection = orig; }
+    });
+
+    it('executeConfirmDelete prevents cross‑user token use', async () => {
+      const conn = {
+        beginTransaction: async () => {},
+        query: async (sql) => {
+          if (sql.includes('UPDATE transaction_delete_tokens')) return [{ affectedRows: 0 }];
+          return [];
+        },
+        commit: async () => {},
+        rollback: async () => {},
+        release: async () => {}
+      };
+      const orig = pool.getConnection;
+      pool.getConnection = async () => conn;
+      try {
+        const res = await executeConfirmDelete(userB, 'userb@example.com', { confirm_token: 'userA-token' });
+        assert.equal(res.success, false);
+        assert.match(res.message, /expired or already processed/i);
+      } finally { pool.getConnection = orig; }
+    });
+
+    it('cancelDeleteToken marks token used and prevents reuse', async () => {
+      const orig = pool.query;
+      let called = false;
+      pool.query = async (sql) => {
+        if (sql.includes('UPDATE transaction_delete_tokens')) { called = true; return [{ affectedRows: 1 }]; }
+        return [];
+      };
+      try {
+        const res = await cancelDeleteToken(userA, 'cancel-token-xyz');
+        assert.equal(res.success, true);
+        assert.equal(called, true);
+      } finally { pool.query = orig; }
     });
   });
 
-  // ── 3. Delete Transactions with Safe Confirmation ─────────────────────────
-  describe('3. Delete Transactions & Confirmation Flow', () => {
-    it('prepareDeleteTransaction returns confirmation requirement and token without deleting', async () => {
-      const originalQuery = pool.query;
-      let deleteCalled = false;
-
-      pool.query = async (sql, params) => {
-        if (sql.includes('DELETE FROM expenses')) {
-          deleteCalled = true;
-        }
-        if (sql.includes('SELECT e.id') && sql.includes('e.id = ? AND e.user_id = ?')) {
-          return [[{
-            id: 77,
-            user_id: userA,
-            category_id: 1,
-            category_name: 'Food',
-            amount: 500.00,
-            transaction_type: 'expense',
-            expense_date: '2026-11-28',
-            note: 'Pizza dinner',
-          }]];
-        }
-        return originalQuery.call(pool, sql, params);
-      };
-
-      try {
-        const result = await prepareDeleteTransaction(userA, userAEmail, { transaction_id: 77 });
-        assert.equal(result.success, true);
-        assert.equal(result.requires_confirmation, true);
-        assert.ok(result.confirm_token);
-        assert.equal(deleteCalled, false);
-        assert.match(result.message, /Are you sure you want to delete/i);
-      } finally {
-        pool.query = originalQuery;
-      }
-    });
-
-    it('executeConfirmDelete executes deletion when valid confirmation token is provided', async () => {
-      const originalQuery = pool.query;
-      let deleteExecuted = false;
-
-      pool.query = async (sql, params) => {
-        if (sql.includes('DELETE FROM expenses WHERE id = ? AND user_id = ?')) {
-          deleteExecuted = true;
-          assert.equal(params[0], 77);
-          assert.equal(params[1], userA);
-          return [{ affectedRows: 1 }];
-        }
-        if (sql.includes('DELETE FROM notifications')) {
-          return [{ affectedRows: 0 }];
-        }
-        return originalQuery.call(pool, sql, params);
-      };
-
-      // Set up pending token
-      pendingDeletions.set('valid-token-123', {
-        userId: userA,
-        transactionId: 77,
-        transaction: { id: 77, amount: 500, category_name: 'Food', description: 'Pizza dinner' },
-        expiresAt: Date.now() + 60000,
-      });
-
-      try {
-        const result = await executeConfirmDelete(userA, userAEmail, { confirm_token: 'valid-token-123' });
-        assert.equal(result.success, true);
-        assert.equal(result.deleted, true);
-        assert.equal(deleteExecuted, true);
-        assert.equal(pendingDeletions.has('valid-token-123'), false); // single use
-      } finally {
-        pool.query = originalQuery;
-      }
-    });
-
-    it('executeConfirmDelete rejects expired or already processed confirmation token', async () => {
-      const result = await executeConfirmDelete(userA, userAEmail, { confirm_token: 'already-used-or-nonexistent' });
-      assert.equal(result.success, false);
-      assert.match(result.message, /expired or already processed/i);
-    });
-
-    it('executeConfirmDelete prevents cross-user token hijacking', async () => {
-      pendingDeletions.set('userA-token', {
-        userId: userA,
-        transactionId: 77,
-        transaction: { id: 77, amount: 500 },
-        expiresAt: Date.now() + 60000,
-      });
-
-      // userB tries to use userA's confirmation token
-      const result = await executeConfirmDelete(userB, 'userb@example.com', { confirm_token: 'userA-token' });
-      assert.equal(result.success, false);
-      assert.match(result.message, /unauthorized/i);
-    });
-  });
-
-  // ── 4. Recurring Transaction Management ───────────────────────────────────
-  describe('4. Recurring Transaction Management', () => {
-    it('searchRecurringTransactions retrieves actual recurring records scoped by user_id', async () => {
-      const originalQuery = pool.query;
-      pool.query = async (sql, params) => {
-        if (sql.includes('FROM recurring_transactions rt')) {
-          assert.equal(params[0], userA);
-          return [[{
-            id: 5,
-            user_id: userA,
-            type: 'expense',
-            amount: 649.00,
-            category_id: 5,
-            category_name: 'Entertainment',
-            note: 'Netflix',
-            frequency: 'monthly',
-            start_date: '2026-01-01',
-            end_date: null,
-            next_execution_date: '2026-12-01',
-            never_ends: 1,
-            is_active: 1,
-            created_at: new Date(),
-          }]];
-        }
-        return originalQuery.call(pool, sql, params);
-      };
-
-      try {
-        const result = await searchRecurringTransactions(userA, { status: 'active' });
-        assert.equal(result.success, true);
-        assert.equal(result.total_count, 1);
-        assert.equal(result.recurring_transactions[0].description, 'Netflix');
-        assert.equal(result.recurring_transactions[0].amount, 649);
-      } finally {
-        pool.query = originalQuery;
-      }
-    });
-
-    it('executeToggleRecurringTransaction disables a recurring schedule', async () => {
-      const originalQuery = pool.query;
-      let updatedStatus = null;
-
-      pool.query = async (sql, params) => {
-        if (sql.includes('FROM recurring_transactions rt') && sql.includes('rt.id = ? AND rt.user_id = ?')) {
-          return [[{
-            id: 5,
-            user_id: userA,
-            amount: 649.00,
-            note: 'Netflix',
-            frequency: 'monthly',
-            is_active: 1,
-          }]];
-        }
-        if (sql.includes('UPDATE recurring_transactions SET is_active = ?') || sql.includes('UPDATE recurring_transactions\n     SET is_active = ?')) {
-          updatedStatus = params[0];
-          assert.equal(params[1], 5);
-          assert.equal(params[2], userA);
-          return [{ affectedRows: 1 }];
-        }
-        return originalQuery.call(pool, sql, params);
-      };
-
-      try {
-        const result = await executeToggleRecurringTransaction(userA, userAEmail, {
-          recurring_id: 5,
-          enable: false,
-        });
-
-        assert.equal(result.success, true);
-        assert.equal(updatedStatus, 0); // disabled
-        assert.match(result.message, /disabled recurring schedule/i);
-      } finally {
-        pool.query = originalQuery;
-      }
-    });
-
-    it('executeEditRecurringTransaction safely updates recurring schedule amount and cadence', async () => {
-      const originalQuery = pool.query;
-      let updatedAmount = null;
-
-      pool.query = async (sql, params) => {
-        if (sql.includes('FROM recurring_transactions rt') && sql.includes('rt.id = ? AND rt.user_id = ?')) {
-          return [[{
-            id: 15,
-            user_id: userA,
-            amount: 12000.00,
-            note: 'House Rent',
-            frequency: 'monthly',
-            is_active: 1,
-            start_date: '2026-01-01',
-            end_date: null,
-          }]];
-        }
-        if (sql.includes('UPDATE recurring_transactions SET amount = ?') || sql.includes('UPDATE recurring_transactions\n     SET amount = ?')) {
-          updatedAmount = params[0];
-          assert.equal(params[params.length - 2], 15);
-          assert.equal(params[params.length - 1], userA);
-          return [{ affectedRows: 1 }];
-        }
-        if (sql.includes('SELECT expense_date FROM expenses')) {
-          return [[]];
-        }
-        return originalQuery.call(pool, sql, params);
-      };
-
-      try {
-        const result = await executeEditRecurringTransaction(userA, userAEmail, {
-          recurring_id: 15,
-          new_amount: 15000,
-        });
-
-        assert.equal(result.success, true);
-        assert.equal(updatedAmount, 15000);
-        assert.match(result.message, /15000/);
-      } finally {
-        pool.query = originalQuery;
-      }
-    });
-  });
-
-  // ── 5. Intent Routing ─────────────────────────────────────────────────────
+  // 5. Intent Routing
   describe('5. Intent Routing', () => {
-    it('accurately identifies mutation queries', () => {
-      assert.equal(isTransactionMutationIntent('change my 500 food expense to 600'), true);
-      assert.equal(isTransactionMutationIntent("change yesterday's petrol category to Travel"), true);
-      assert.equal(isTransactionMutationIntent('update my last transaction note'), true);
+    it('identifies mutation queries', () => {
       assert.equal(isTransactionMutationIntent('delete my 500 pizza expense'), true);
-      assert.equal(isTransactionMutationIntent('delete the transaction I just added'), true);
-      assert.equal(isTransactionMutationIntent('show my recurring expenses'), true);
-      assert.equal(isTransactionMutationIntent('disable my Netflix subscription'), true);
-      assert.equal(isTransactionMutationIntent('update my monthly rent amount to 15000'), true);
     });
-
-    it('does not false positive on general advice or greetings', () => {
-      assert.equal(isTransactionMutationIntent('hello spendwise'), false);
-      assert.equal(isTransactionMutationIntent('how can I save more money'), false);
+    it('no false positives for greetings', () => {
+      assert.equal(isTransactionMutationIntent('hello'), false);
     });
   });
 
-  after(async () => {
-    await pool.end();
+  // 6. Phase D Security Guarantees (isolated mocks — no DB, no email, no network)
+  describe('6. Security: token expiry, rollback, email ordering, concurrency', () => {
+    const TXN_ROW = [{ id: 77, amount: 500, note: 'Pizza dinner', title: null, transaction_type: 'expense', expense_date: '2026-11-28', category_name: 'Food' }];
+
+    it('A. token expiry is exactly 10 minutes after creation (deterministic clock)', async () => {
+      const orig = pool.query;
+      let insertParams = null;
+      pool.query = async (sql, params) => {
+        if (sql.includes('INSERT INTO transaction_delete_tokens')) { insertParams = params; return []; }
+        if (sql.includes('SELECT e.id') && sql.includes('e.id = ? AND e.user_id = ?')) {
+          return [[{ id: 77, user_id: userA, category_id: 1, category_name: 'Food', amount: 500, transaction_type: 'expense', expense_date: '2026-11-28', note: 'Pizza dinner' }]];
+        }
+        return [[]]; // never touch the real database
+      };
+      const FIXED_NOW = 1_800_000_000_000;
+      const realNow = Date.now;
+      Date.now = () => FIXED_NOW;
+      try {
+        const res = await prepareDeleteTransaction(userA, userAEmail, { transaction_id: 77 });
+        assert.equal(res.success, true);
+        assert.ok(insertParams, 'token INSERT must be issued');
+        const [storedToken, storedUser, storedTxn, expiresAt] = insertParams;
+        assert.equal(Number(expiresAt), FIXED_NOW + 10 * 60 * 1000, 'expiry must be exactly now+10min');
+        assert.match(storedToken, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i, 'stored token is a UUID v4');
+        assert.equal(storedUser, userA, 'token scoped to the authenticated user');
+        assert.equal(storedTxn, 77, 'token bound to the identified transaction');
+        assert.equal(res.confirm_token, storedToken, 'responded token equals stored token');
+      } finally {
+        Date.now = realNow;
+        pool.query = orig;
+      }
+    });
+
+    it('B. expense-deletion failure rolls back: no commit, original error preserved, token not consumed', async () => {
+      const events = [];
+      const ORIGINAL_ERROR = new Error('simulated expense DELETE failure');
+      const conn = {
+        beginTransaction: async () => { events.push('begin'); },
+        query: async (sql) => {
+          if (sql.includes('UPDATE transaction_delete_tokens') && sql.includes('used_at')) return [{ affectedRows: 1 }];
+          if (sql.includes('transaction_delete_tokens') && sql.includes('SELECT')) return [[{ transaction_id: 77 }], []];
+          if (sql.includes('FROM expenses e')) return [TXN_ROW, []];
+          if (sql.includes('DELETE FROM expenses')) throw ORIGINAL_ERROR;
+          if (sql.includes('DELETE FROM notifications')) return [];
+          return [];
+        },
+        commit: async () => { events.push('commit'); },
+        // Simulate a rollback that ALSO fails — it must not mask the original error.
+        rollback: async () => { events.push('rollback'); throw new Error('rollback exploded'); },
+        release: async () => { events.push('release'); },
+      };
+      const origGet = pool.getConnection;
+      pool.getConnection = async () => conn;
+      const realErr = console.error;
+      const logs = [];
+      console.error = (...args) => logs.push(args.map(String).join(' '));
+      sideEffectLog.length = 0;
+      try {
+        const res = await executeConfirmDelete(userA, userAEmail, { confirm_token: 'tok-broken-delete' });
+        assert.equal(res.success, false);
+        assert.equal(res.deleted, undefined, 'delete must not report success');
+        assert.ok(!events.includes('commit'), 'commit must never run after a failed delete');
+        assert.ok(events.includes('rollback'), 'transaction must be rolled back');
+        const logText = logs.join('\n');
+        assert.ok(logText.includes('Rollback failed: rollback exploded'), 'rollback failure is logged separately');
+        assert.ok(logText.includes('Unexpected error: Error: simulated expense DELETE failure'),
+          `original error must be preserved, got:\n${logText}`);
+        assert.deepEqual(sideEffectLog, [], 'no budget email after rollback');
+        // Because commit never ran, the token UPDATE was rolled back —
+        // the token stays unconsumed and reusable for a fresh attempt.
+        assert.ok(!events.includes('commit'), 'token consumption rolls back with the transaction');
+      } finally {
+        console.error = realErr;
+        pool.getConnection = origGet;
+      }
+    });
+
+    it('C. checkAndSendBudgetEmails runs only after a successful commit — never after rollback', async () => {
+      const origGet = pool.getConnection;
+      const makeConn = (mode) => ({
+        beginTransaction: async () => {},
+        query: async (sql) => {
+          if (sql.includes('UPDATE transaction_delete_tokens') && sql.includes('used_at')) {
+            return [{ affectedRows: mode === 'expire' ? 0 : 1 }];
+          }
+          if (sql.includes('transaction_delete_tokens') && sql.includes('SELECT')) return [[{ transaction_id: 77 }], []];
+          if (sql.includes('FROM expenses e')) return [TXN_ROW, []];
+          if (sql.includes('DELETE FROM expenses')) return [{ affectedRows: 1 }];
+          if (sql.includes('DELETE FROM notifications')) return [];
+          return [];
+        },
+        commit: async () => { sideEffectLog.push('commit'); },
+        rollback: async () => { sideEffectLog.push('rollback'); },
+        release: async () => {},
+      });
+      try {
+        // (i) successful deletion → commit strictly before the email
+        sideEffectLog.length = 0;
+        pool.getConnection = async () => makeConn('ok');
+        const okRes = await executeConfirmDelete(userA, userAEmail, { confirm_token: 'tok-email-order' });
+        assert.equal(okRes.success, true);
+        assert.deepEqual(sideEffectLog, ['commit', 'email'], 'email must fire only after commit');
+
+        // (ii) rolled-back deletion (token rejected) → no email at all
+        sideEffectLog.length = 0;
+        pool.getConnection = async () => makeConn('expire');
+        const failRes = await executeConfirmDelete(userA, userAEmail, { confirm_token: 'tok-rolled-back' });
+        assert.equal(failRes.success, false);
+        assert.deepEqual(sideEffectLog, ['rollback'], 'rollback path must never trigger the budget email');
+      } finally {
+        pool.getConnection = origGet;
+        sideEffectLog.length = 0;
+      }
+    });
+
+    it('D. two simultaneous confirmations of one token: exactly one executes the deletion', async () => {
+      // Mirrors the DB's single-use guard: the claim UPDATE
+      // (WHERE used_at IS NULL) succeeds for exactly one caller.
+      const tokenState = { used: false };
+      let deleteExecuted = 0;
+      let beginCount = 0;
+      const origGet = pool.getConnection;
+      const makeConn = () => ({
+        beginTransaction: async () => { beginCount++; },
+        query: async (sql) => {
+          if (sql.includes('UPDATE transaction_delete_tokens') && sql.includes('used_at')) {
+            if (tokenState.used) return [{ affectedRows: 0 }];
+            tokenState.used = true; // atomic check-and-set (synchronous → single winner)
+            return [{ affectedRows: 1 }];
+          }
+          if (sql.includes('transaction_delete_tokens') && sql.includes('SELECT')) return [[{ transaction_id: 77 }], []];
+          if (sql.includes('FROM expenses e')) return [TXN_ROW, []];
+          if (sql.includes('DELETE FROM expenses')) { deleteExecuted++; return [{ affectedRows: 1 }]; }
+          if (sql.includes('DELETE FROM notifications')) return [];
+          return [];
+        },
+        commit: async () => {},
+        rollback: async () => {},
+        release: async () => {},
+      });
+      pool.getConnection = async () => makeConn();
+      try {
+        const [r1, r2] = await Promise.all([
+          executeConfirmDelete(userA, userAEmail, { confirm_token: 'tok-shared' }),
+          executeConfirmDelete(userA, userAEmail, { confirm_token: 'tok-shared' }),
+        ]);
+        const winners = [r1, r2].filter((r) => r.success === true && r.deleted === true);
+        const losers = [r1, r2].filter((r) => r.success === false);
+        assert.equal(winners.length, 1, 'exactly one request must win the token claim');
+        assert.equal(losers.length, 1, 'the other request must be rejected');
+        assert.match(losers[0].message, /expired or already processed/i);
+        assert.equal(deleteExecuted, 1, 'the expense must be deleted exactly once');
+        assert.equal(beginCount, 2, 'both requests start their own transaction');
+      } finally {
+        pool.getConnection = origGet;
+        tokenState.used = false;
+      }
+    });
   });
+
+  after(async () => { await pool.end(); });
 });

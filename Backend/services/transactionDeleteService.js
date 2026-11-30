@@ -1,27 +1,28 @@
+// Transaction Delete Service – Phase D (secure confirmation)
+// Replaces in‑memory pendingDeletions with persistent DB‑backed tokens.
+// Migration 011 (transaction_delete_tokens) must be applied before use.
+
 const crypto = require('crypto');
 const pool = require('../config/db');
 const { DEMO_EMAIL } = require('../config/constants');
 const { identifyTransaction } = require('./transactionEditService');
 const { checkAndSendBudgetEmails } = require('./emailNotificationService');
 
-// In-memory pending deletion tokens (short-lived, 10 minutes)
-// Key: token, Value: { userId, transactionId, transaction, expiresAt }
-const pendingDeletions = new Map();
-
-// Cleanup expired tokens periodically
-setInterval(() => {
-  const now = Date.now();
-  for (const [token, data] of pendingDeletions.entries()) {
-    if (data.expiresAt < now) {
-      pendingDeletions.delete(token);
-    }
-  }
-}, 60000).unref();
+/**
+ * Helper: Insert a new confirmation token row.
+ * token    – UUID v4 string
+ * expiresAt – Date (now + 10 minutes)
+ */
+async function storeConfirmationToken(token, userId, transactionId) {
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 min
+  await pool.query(
+    `INSERT INTO transaction_delete_tokens (token, user_id, transaction_id, expires_at) VALUES (?, ?, ?, ?)`,
+    [token, userId, transactionId, expiresAt]
+  );
+}
 
 /**
- * Phase D: Prepare Deletion (Turn 1 / Request Confirmation)
- * Identifies the transaction, verifies ownership, and returns a secure confirmation prompt & token.
- * NEVER deletes immediately without confirmation.
+ * Phase D: Prepare Deletion – returns a token for UI confirmation.
  */
 async function prepareDeleteTransaction(userId, userEmail, deleteParams = {}) {
   if (userEmail === DEMO_EMAIL) {
@@ -31,7 +32,7 @@ async function prepareDeleteTransaction(userId, userEmail, deleteParams = {}) {
     };
   }
 
-  // 1. Identify the transaction
+  // Identify the transaction (owner‑scoped).
   const targetResult = await identifyTransaction(userId, {
     transaction_id: deleteParams.transaction_id,
     relative_descriptor: deleteParams.relative_descriptor,
@@ -58,30 +59,33 @@ async function prepareDeleteTransaction(userId, userEmail, deleteParams = {}) {
   const txn = targetResult.transaction;
   const transactionId = txn.id;
 
-  // 2. Generate a secure, single-use confirmation token
+  // Generate a secure, single‑use token and store it.
   const confirmToken = crypto.randomUUID();
-  pendingDeletions.set(confirmToken, {
-    userId: Number(userId),
-    transactionId: Number(transactionId),
-    transaction: txn,
-    expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
-  });
+  await storeConfirmationToken(confirmToken, Number(userId), Number(transactionId));
 
   return {
     success: true,
     requires_confirmation: true,
     confirm_token: confirmToken,
     transaction: txn,
-    message: `Are you sure you want to delete this ${txn.transaction_type} of ₹${txn.amount} (${txn.category_name} – "${txn.description}" on ${txn.expense_date})? Please confirm to proceed.`,
+    message: `Are you sure you want to delete this ${txn.transaction_type} of ₹${txn.amount} (${txn.category_name} – \"${txn.description}\" on ${txn.expense_date})? Please confirm to proceed.`,
   };
 }
 
 /**
- * Phase D: Confirm & Execute Deletion
- * Validates the confirmation token or explicit verified transaction ID, re-verifies ownership,
- * executes DELETE in database, cleans up notifications, and notifies budget emails.
+ * Phase D: Confirm & Execute Deletion – consumes a stored token atomically
+ * inside a single database transaction.
+ *
+ * Security guarantees:
+ *  - Token must exist, belong to the requesting user, be unexpired, and be unused.
+ *  - Expense ownership is re‑verified against userId before deletion.
+ *  - The whole sequence (claim token → delete expense → cleanup) is wrapped in one
+ *    DB transaction; any failure rolls back all changes.
+ *  - Budget email is triggered ONLY after a successful commit.
+ *  - No model‑generated "confirmed" flag is trusted.
  */
 async function executeConfirmDelete(userId, userEmail, confirmParams = {}) {
+  // Demo‑mode guard – must be the first check, before any DB access.
   if (userEmail === DEMO_EMAIL) {
     return {
       success: false,
@@ -89,107 +93,178 @@ async function executeConfirmDelete(userId, userEmail, confirmParams = {}) {
     };
   }
 
-  let transactionId = null;
-  let txnDetails = null;
+  // A confirm_token is mandatory; nothing else can authorize a deletion.
+  if (!confirmParams.confirm_token) {
+    return { success: false, message: 'Deletion requires explicit confirmation token.' };
+  }
 
-  // 1. Check if confirm_token is provided
-  if (confirmParams.confirm_token) {
-    const pending = pendingDeletions.get(confirmParams.confirm_token);
-    if (!pending) {
+  const token = String(confirmParams.confirm_token);
+  const uid   = Number(userId);
+
+  const conn = await pool.getConnection();
+  let originalError = null;
+
+  try {
+    await conn.beginTransaction();
+
+    // ----------------------------------------------------------------
+    // 1. Atomically consume the token (single‑use, user‑scoped, expiry).
+    //    The UPDATE only succeeds when ALL four conditions are met:
+    //      • token matches
+    //      • belongs to this user
+    //      • not yet expired
+    //      • not already used
+    // ----------------------------------------------------------------
+    const [upd] = await conn.query(
+      `UPDATE transaction_delete_tokens
+          SET used_at = CURRENT_TIMESTAMP
+        WHERE token    = ?
+          AND user_id  = ?
+          AND expires_at > CURRENT_TIMESTAMP
+          AND used_at IS NULL`,
+      [token, uid]
+    );
+
+    if (upd.affectedRows !== 1) {
+      await conn.rollback();
       return {
         success: false,
         message: 'Deletion request expired or already processed. Please initiate deletion again.',
       };
     }
 
-    if (pending.userId !== Number(userId)) {
-      return {
-        success: false,
-        message: 'Unauthorized confirmation token.',
-      };
-    }
-
-    transactionId = pending.transactionId;
-    txnDetails = pending.transaction;
-    // Invalidate token immediately
-    pendingDeletions.delete(confirmParams.confirm_token);
-  } else if (confirmParams.transaction_id && confirmParams.confirmed === true) {
-    // Explicit confirmed call with verified transaction ID
-    transactionId = Number(confirmParams.transaction_id);
-  } else {
-    return {
-      success: false,
-      message: 'Deletion requires explicit confirmation.',
-    };
-  }
-
-  if (!transactionId || isNaN(transactionId)) {
-    return { success: false, message: 'Invalid transaction ID for deletion.' };
-  }
-
-  // 2. Verify ownership and fetch details if not already in memory
-  if (!txnDetails) {
-    const [rows] = await pool.query(
-      `SELECT e.id, e.amount, e.note, e.title, e.transaction_type, e.expense_date, c.name AS category_name
-       FROM expenses e
-       LEFT JOIN categories c ON e.category_id = c.id
-       WHERE e.id = ? AND e.user_id = ?`,
-      [transactionId, userId]
+    // ----------------------------------------------------------------
+    // 2. Retrieve the transaction_id bound to this token (still scoped
+    //    to the authenticated user for defence‑in‑depth).
+    // ----------------------------------------------------------------
+    const [tokenRows] = await conn.query(
+      `SELECT transaction_id
+         FROM transaction_delete_tokens
+        WHERE token = ? AND user_id = ?`,
+      [token, uid]
     );
 
-    if (rows.length === 0) {
-      return {
-        success: false,
-        message: 'Transaction not found or already deleted.',
-      };
+    if (!tokenRows.length) {
+      // Should not happen after a successful UPDATE, but guard anyway.
+      await conn.rollback();
+      return { success: false, message: 'Token record not found after consumption.' };
     }
 
-    txnDetails = {
-      id: Number(rows[0].id),
-      amount: Number(rows[0].amount),
-      description: rows[0].note || rows[0].title || '',
-      category_name: rows[0].category_name || 'Uncategorized',
-      expense_date: rows[0].expense_date instanceof Date ? rows[0].expense_date.toISOString().split('T')[0] : String(rows[0].expense_date).split('T')[0],
-      transaction_type: rows[0].transaction_type,
-    };
-  }
+    const transactionId = Number(tokenRows[0].transaction_id);
 
-  // 3. Execute DELETE with strict user_id scoping
-  const [result] = await pool.query(
-    'DELETE FROM expenses WHERE id = ? AND user_id = ?',
-    [transactionId, userId]
+    // ----------------------------------------------------------------
+    // 3. Verify expense ownership and fetch details for the response.
+    // ----------------------------------------------------------------
+    const [txRows] = await conn.query(
+      `SELECT e.id, e.amount, e.note, e.title, e.transaction_type, e.expense_date,
+              c.name AS category_name
+         FROM expenses e
+         LEFT JOIN categories c ON e.category_id = c.id
+        WHERE e.id = ? AND e.user_id = ?`,
+      [transactionId, uid]
+    );
+
+    if (!txRows.length) {
+      await conn.rollback();
+      return { success: false, message: 'Transaction not found or already deleted.' };
+    }
+
+    const row = txRows[0];
+    const txnDetails = {
+      id:               Number(row.id),
+      amount:           Number(row.amount),
+      description:      row.note || row.title || '',
+      category_name:    row.category_name || 'Uncategorized',
+      expense_date:     row.expense_date instanceof Date
+                          ? row.expense_date.toISOString().split('T')[0]
+                          : String(row.expense_date).split('T')[0],
+      transaction_type: row.transaction_type,
+    };
+
+    // ----------------------------------------------------------------
+    // 4. Delete the expense (double‑scoped by id AND user_id).
+    // ----------------------------------------------------------------
+    const [delResult] = await conn.query(
+      'DELETE FROM expenses WHERE id = ? AND user_id = ?',
+      [transactionId, uid]
+    );
+
+    if (delResult.affectedRows === 0) {
+      await conn.rollback();
+      return { success: false, message: 'Transaction could not be deleted or was already removed.' };
+    }
+
+    // ----------------------------------------------------------------
+    // 5. Best‑effort cleanup of related anomaly notifications.
+    //    Failure here must NOT roll back the deletion.
+    // ----------------------------------------------------------------
+    try {
+      await conn.query(
+        `DELETE FROM notifications
+          WHERE user_id = ? AND expense_id = ? AND type = 'anomaly'`,
+        [uid, transactionId]
+      );
+    } catch (cleanupErr) {
+      console.error('[DeleteTransaction] Anomaly notification cleanup failed:', cleanupErr.message);
+      // Intentionally not re‑throwing – deletion still commits.
+    }
+
+    // ----------------------------------------------------------------
+    // 6. Commit the transaction. Only after this point is the deletion
+    //    permanent. Budget email is triggered AFTER the commit.
+    // ----------------------------------------------------------------
+    await conn.commit();
+
+    // Fire‑and‑forget: runs outside the DB transaction so a failure here
+    // cannot roll back the already‑committed deletion.
+    checkAndSendBudgetEmails(uid).catch((emailErr) => {
+      console.error('[DeleteTransaction] Budget email check failed:', emailErr.message);
+    });
+
+    return {
+      success: true,
+      deleted: true,
+      transaction: txnDetails,
+      message: `Deleted ${txnDetails.transaction_type} of ₹${txnDetails.amount} (${txnDetails.category_name} – "${txnDetails.description}") successfully.`,
+    };
+
+  } catch (err) {
+    originalError = err;
+    // Attempt rollback; if it also fails, log but do not mask originalError.
+    try {
+      await conn.rollback();
+    } catch (rollbackErr) {
+      console.error('[DeleteTransaction] Rollback failed:', rollbackErr.message);
+    }
+    console.error('[DeleteTransaction] Unexpected error:', originalError);
+    return { success: false, message: 'Internal server error during deletion.' };
+  } finally {
+    conn.release();
+  }
+}
+
+/**
+ * Cancel a pending deletion token without performing the delete.
+ * Atomically marks the token used so it cannot be confirmed afterward.
+ * Returns { success: true } if the token was cleared, otherwise an error.
+ */
+async function cancelDeleteToken(userId, token) {
+  const [upd] = await pool.query(
+    `UPDATE transaction_delete_tokens
+        SET used_at = CURRENT_TIMESTAMP
+      WHERE token    = ?
+        AND user_id  = ?
+        AND used_at IS NULL`,
+    [String(token), Number(userId)]
   );
-
-  if (result.affectedRows === 0) {
-    return {
-      success: false,
-      message: 'Transaction could not be deleted or was already removed.',
-    };
+  if (upd.affectedRows !== 1) {
+    return { success: false, message: 'Token already used, expired, or invalid.' };
   }
-
-  // 4. Defensive cleanup: remove anomaly alerts linked to this expense
-  try {
-    await pool.query(
-      `DELETE FROM notifications WHERE user_id = ? AND expense_id = ? AND type = 'anomaly'`,
-      [userId, transactionId]
-    );
-  } catch (cleanupErr) {
-    console.error('[DeleteTransaction] Anomaly notification cleanup failed:', cleanupErr.message);
-  }
-
-  // 5. Fire-and-forget: recheck budget usage
-  checkAndSendBudgetEmails(userId).catch(() => {});
-
-  return {
-    success: true,
-    deleted: true,
-    transaction: txnDetails,
-    message: `Deleted ${txnDetails.transaction_type} of ₹${txnDetails.amount} (${txnDetails.category_name} – "${txnDetails.description}") successfully.`,
-  };
+  return { success: true, message: 'Deletion cancelled.' };
 }
 
 module.exports = {
   prepareDeleteTransaction,
   executeConfirmDelete,
-  pendingDeletions,
+  cancelDeleteToken,
 };

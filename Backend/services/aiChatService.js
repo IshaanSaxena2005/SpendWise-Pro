@@ -1521,12 +1521,10 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
   } else if (toolName === 'edit_transaction') {
     toolResult = await executeEditTransaction(userId, userEmail, fc.args || {}, userQuery);
   } else if (toolName === 'delete_transaction') {
-    const dArgs = fc.args || {};
-    if (dArgs.confirmed === true || dArgs.confirm_token) {
-      toolResult = await executeConfirmDelete(userId, userEmail, dArgs);
-    } else {
+      const dArgs = fc.args || {};
+      // Deletion must be confirmed via a dedicated endpoint.
+      // Gemini can only prepare deletion; direct confirmation is disabled.
       toolResult = await prepareDeleteTransaction(userId, userEmail, dArgs);
-    }
   } else if (toolName === 'manage_recurring_transactions') {
     const rArgs = fc.args || {};
     if (rArgs.action === 'edit') {

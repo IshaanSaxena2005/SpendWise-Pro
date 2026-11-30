@@ -438,6 +438,11 @@ async function runStartupMigrations() {
   await ensureRecurringDuplicateIndex();
   // 9. Record any collation drift so a future failure is diagnosable up front.
   await logCollationDrift();
+  // 10. AI-agent deletion confirmation tokens (migration 011). Idempotent
+  //     CREATE TABLE IF NOT EXISTS; FKs to users(id) and expenses(id) are both
+  //     ON DELETE CASCADE so consuming/deleting rows can never be blocked by a
+  //     token reference, and token rows are auto-removed with their expense.
+  await applyMigrationFile('011_create_transaction_delete_tokens.sql');
 }
 
 module.exports = {
