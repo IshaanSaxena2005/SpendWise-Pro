@@ -161,13 +161,16 @@ async function getOptionalExpenseColumns() {
     const present = new Set(rows.map((r) => r.Field));
     optionalExpenseColumns = { title: present.has('title'), goal_id: present.has('goal_id') };
   } catch (err) {
-    // Never let schema introspection break execution: assume the modern shape
-    // and let the INSERT itself surface any real problem.
+    // Never let schema introspection break execution. On failure, fall back to
+    // the CANONICAL schema (schema.sql + migrations 004/005): `goal_id` and
+    // `transaction_type` exist, but a `title` column does NOT exist on expenses
+    // anywhere in the tracked schema — assuming it does would break every
+    // recurring INSERT on production with "Unknown column 'title'".
     console.error(
-      '[RecurringExecution] could not inspect the expenses schema; assuming title/goal_id exist:',
+      '[RecurringExecution] could not inspect the expenses schema; assuming canonical shape (no title column):',
       err && err.message ? err.message : err
     );
-    optionalExpenseColumns = { title: true, goal_id: true };
+    optionalExpenseColumns = { title: false, goal_id: true };
   }
   return optionalExpenseColumns;
 }

@@ -40,7 +40,7 @@ async function identifyTransaction(userId, criteria = {}) {
 
     const [rows] = await pool.query(
       `SELECT e.id, e.user_id, e.category_id, c.name AS category_name, e.amount,
-              e.transaction_type, e.expense_date, e.note, e.title, e.created_at
+              e.transaction_type, e.expense_date, e.note, e.created_at
        FROM expenses e
        LEFT JOIN categories c ON e.category_id = c.id
        WHERE e.id = ? AND e.user_id = ?`,
@@ -79,7 +79,7 @@ async function identifyTransaction(userId, criteria = {}) {
 
     const [rows] = await pool.query(
       `SELECT e.id, e.user_id, e.category_id, c.name AS category_name, e.amount,
-              e.transaction_type, e.expense_date, e.note, e.title, e.created_at
+              e.transaction_type, e.expense_date, e.note, e.created_at
        FROM expenses e
        LEFT JOIN categories c ON e.category_id = c.id
        WHERE ${whereClause}
@@ -133,13 +133,13 @@ async function identifyTransaction(userId, criteria = {}) {
   }
 
   if (description && typeof description === 'string' && description.trim()) {
-    whereClauses.push('(e.note LIKE ? OR e.title LIKE ?)');
-    params.push(`%${description.trim()}%`, `%${description.trim()}%`);
+    whereClauses.push('e.note LIKE ?');
+    params.push(`%${description.trim()}%`);
   }
 
   const [matches] = await pool.query(
     `SELECT e.id, e.user_id, e.category_id, c.name AS category_name, e.amount,
-            e.transaction_type, e.expense_date, e.note, e.title, e.created_at
+            e.transaction_type, e.expense_date, e.note, e.created_at
      FROM expenses e
      LEFT JOIN categories c ON e.category_id = c.id
      WHERE ${whereClauses.join(' AND ')}

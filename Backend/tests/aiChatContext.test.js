@@ -40,8 +40,8 @@ const TRAVEL_SPENT = 300;
 
 async function insertExpense(categoryId, amount, when) {
   await pool.query(
-    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-     VALUES (?, ?, ?, ${when}, 'ctx', 'ctx', 'expense')`,
+    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+     VALUES (?, ?, ?, ${when}, 'ctx', 'expense')`,
     [userId, categoryId, amount]
   );
 }
@@ -89,8 +89,8 @@ before(async () => {
   // Salary income this month.
   const salaryId = await ensureCategory(userId, 'Salary');
   await pool.query(
-    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-     VALUES (?, ?, 50000, DATE_FORMAT(CURDATE(), '%Y-%m-03'), 'salary', 'salary', 'income')`,
+    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+     VALUES (?, ?, 50000, DATE_FORMAT(CURDATE(), '%Y-%m-03'), 'salary', 'income')`,
     [userId, salaryId]
   );
 });
@@ -206,8 +206,8 @@ test('G. another user cannot appear in this user\'s context', async () => {
   try {
     const [oc] = await pool.query('INSERT INTO categories (user_id, name) VALUES (?, ?)', [otherId, 'SECRET_CATEGORY']);
     await pool.query(
-      `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-       VALUES (?, ?, 7777, CURDATE(), 'SECRET_MARKER', 'SECRET_TITLE', 'expense')`,
+      `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+       VALUES (?, ?, 7777, CURDATE(), 'SECRET_MARKER', 'expense')`,
       [otherId, oc.insertId]
     );
 

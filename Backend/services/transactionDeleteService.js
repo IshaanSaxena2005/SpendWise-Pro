@@ -156,7 +156,7 @@ async function executeConfirmDelete(userId, userEmail, confirmParams = {}) {
     // 3. Verify expense ownership and fetch details for the response.
     // ----------------------------------------------------------------
     const [txRows] = await conn.query(
-      `SELECT e.id, e.amount, e.note, e.title, e.transaction_type, e.expense_date,
+      `SELECT e.id, e.amount, e.note, e.transaction_type, e.expense_date,
               c.name AS category_name
          FROM expenses e
          LEFT JOIN categories c ON e.category_id = c.id

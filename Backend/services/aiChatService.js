@@ -926,204 +926,336 @@ async function getCurrentMonth(userId, query) {
 
 async function buildFinancialContext(userId) {
   const now = new Date();
-  
+
+  // ── Per-section recovery ──────────────────────────────────────────────────
+  // Each context section runs independently: if one optional query fails, it
+  // is logged BY NAME and falls back to an honest "unknown"/empty value while
+  // every section that already succeeded is preserved. Nothing is fabricated —
+  // a failed numeric section is `null` (data unavailable), never a made-up 0,
+  // and the returned `contextFailures` list lets the prompt tell the model
+  // which sections are missing so it can say so instead of inventing numbers.
+  const failedSections = [];
+  const section = async (name, run, fallback) => {
+    try {
+      return await run();
+    } catch (err) {
+      failedSections.push(name);
+      console.warn(
+        `[AI Chat] financial context section failed (${name}):`,
+        err && err.message ? err.message : err
+      );
+      return fallback;
+    }
+  };
+
   // User profile (full_name only — the prompt never needs email/credentials)
-  const [user] = await pool.query(
-    'SELECT id, full_name FROM users WHERE id = ? LIMIT 1',
-    [userId]
+  const userRows = await section(
+    'userProfile',
+    async () => {
+      const [rows] = await pool.query(
+        'SELECT id, full_name FROM users WHERE id = ? LIMIT 1',
+        [userId]
+      );
+      return rows;
+    },
+    null // null = query failed; [] = query succeeded but no such user
   );
 
   // This month spending
-  const [[thisMonth]] = await pool.query(
-    `SELECT COALESCE(SUM(e.amount), 0) AS total
-     FROM expenses e
-     JOIN categories c ON c.id = e.category_id
-     WHERE e.user_id = ?
-       AND c.name NOT IN ('Salary', 'Freelance')
-       AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-       AND e.expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')`,
-     [userId]
+  const thisMonthSpending = await section(
+    'thisMonthSpending',
+    async () => {
+      const [[row]] = await pool.query(
+        `SELECT COALESCE(SUM(e.amount), 0) AS total
+         FROM expenses e
+         JOIN categories c ON c.id = e.category_id
+         WHERE e.user_id = ?
+           AND c.name NOT IN ('Salary', 'Freelance')
+           AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+           AND e.expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')`,
+        [userId]
+      );
+      return Number(row?.total) || 0;
+    },
+    null
   );
 
   // Last month spending
-  const [[lastMonthData]] = await pool.query(
-    `SELECT COALESCE(SUM(e.amount), 0) AS total
-     FROM expenses e
-     JOIN categories c ON c.id = e.category_id
-     WHERE e.user_id = ?
-       AND c.name NOT IN ('Salary', 'Freelance')
-       AND e.expense_date >= DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')
-       AND e.expense_date < DATE_FORMAT(CURDATE(), '%Y-%m-01')`,
-    [userId]
+  const lastMonthSpending = await section(
+    'lastMonthSpending',
+    async () => {
+      const [[row]] = await pool.query(
+        `SELECT COALESCE(SUM(e.amount), 0) AS total
+         FROM expenses e
+         JOIN categories c ON c.id = e.category_id
+         WHERE e.user_id = ?
+           AND c.name NOT IN ('Salary', 'Freelance')
+           AND e.expense_date >= DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')
+           AND e.expense_date < DATE_FORMAT(CURDATE(), '%Y-%m-01')`,
+        [userId]
+      );
+      return Number(row?.total) || 0;
+    },
+    null
   );
 
   // This month income
-  const [[thisMonthIncome]] = await pool.query(
-    `SELECT COALESCE(SUM(e.amount), 0) AS total
-     FROM expenses e
-     WHERE e.user_id = ?
-       AND e.transaction_type = 'income'
-       AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-       AND e.expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')`,
-    [userId]
+  const thisMonthIncome = await section(
+    'thisMonthIncome',
+    async () => {
+      const [[row]] = await pool.query(
+        `SELECT COALESCE(SUM(e.amount), 0) AS total
+         FROM expenses e
+         WHERE e.user_id = ?
+           AND e.transaction_type = 'income'
+           AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+           AND e.expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')`,
+        [userId]
+      );
+      return Number(row?.total) || 0;
+    },
+    null
   );
 
   // Top categories this month
-  const [topCategories] = await pool.query(
-    `SELECT c.name AS category_name, COALESCE(SUM(e.amount), 0) AS total_amount
-     FROM expenses e
-     JOIN categories c ON c.id = e.category_id
-     WHERE e.user_id = ?
-       AND c.name NOT IN ('Salary', 'Freelance')
-       AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-       AND e.expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')
-     GROUP BY c.id, c.name
-     ORDER BY total_amount DESC
-     LIMIT 5`,
-    [userId]
+  const topCategories = await section(
+    'topCategories',
+    async () => {
+      const [rows] = await pool.query(
+        `SELECT c.name AS category_name, COALESCE(SUM(e.amount), 0) AS total_amount
+         FROM expenses e
+         JOIN categories c ON c.id = e.category_id
+         WHERE e.user_id = ?
+           AND c.name NOT IN ('Salary', 'Freelance')
+           AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+           AND e.expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')
+         GROUP BY c.id, c.name
+         ORDER BY total_amount DESC
+         LIMIT 5`,
+        [userId]
+      );
+      return rows;
+    },
+    null
   );
 
   // Last-month category breakdown — lets follow-ups ("analyse last month")
   // that reach Gemini work from real numbers instead of the month total alone.
-  const [lastMonthCategories] = await pool.query(
-    `SELECT c.name AS category_name, COALESCE(SUM(e.amount), 0) AS total_amount
-     FROM expenses e
-     JOIN categories c ON c.id = e.category_id
-     WHERE e.user_id = ?
-       AND c.name NOT IN ('Salary', 'Freelance')
-       AND e.expense_date >= DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')
-       AND e.expense_date < DATE_FORMAT(CURDATE(), '%Y-%m-01')
-     GROUP BY c.id, c.name
-     ORDER BY total_amount DESC`,
-    [userId]
+  const lastMonthCategories = await section(
+    'lastMonthCategories',
+    async () => {
+      const [rows] = await pool.query(
+        `SELECT c.name AS category_name, COALESCE(SUM(e.amount), 0) AS total_amount
+         FROM expenses e
+         JOIN categories c ON c.id = e.category_id
+         WHERE e.user_id = ?
+           AND c.name NOT IN ('Salary', 'Freelance')
+           AND e.expense_date >= DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')
+           AND e.expense_date < DATE_FORMAT(CURDATE(), '%Y-%m-01')
+         GROUP BY c.id, c.name
+         ORDER BY total_amount DESC`,
+        [userId]
+      );
+      return rows;
+    },
+    null
   );
 
   // All categories this month with amounts
-  const [allCategories] = await pool.query(
-    `SELECT c.name AS category_name, COALESCE(SUM(e.amount), 0) AS total_amount
-     FROM expenses e
-     JOIN categories c ON c.id = e.category_id
-     WHERE e.user_id = ?
-       AND c.name NOT IN ('Salary', 'Freelance')
-       AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-       AND e.expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')
-     GROUP BY c.id, c.name
-     ORDER BY total_amount DESC`,
-    [userId]
+  const allCategories = await section(
+    'allCategories',
+    async () => {
+      const [rows] = await pool.query(
+        `SELECT c.name AS category_name, COALESCE(SUM(e.amount), 0) AS total_amount
+         FROM expenses e
+         JOIN categories c ON c.id = e.category_id
+         WHERE e.user_id = ?
+           AND c.name NOT IN ('Salary', 'Freelance')
+           AND e.expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+           AND e.expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')
+         GROUP BY c.id, c.name
+         ORDER BY total_amount DESC`,
+        [userId]
+      );
+      return rows;
+    },
+    null
   );
 
   // Budgets
-  const [budgets] = await pool.query(
-    `SELECT
-      COALESCE(c.name, 'Overall') AS name,
-      b.amount_limit,
-      COALESCE(SUM(e.amount), 0) AS spent
-     FROM budgets b
-     LEFT JOIN categories c ON b.category_id = c.id
-     LEFT JOIN expenses e ON b.category_id = e.category_id
-       AND e.expense_date BETWEEN b.month AND LAST_DAY(b.month)
-       AND e.user_id = ?
-     WHERE b.user_id = ?
-       AND b.month = DATE_FORMAT(CURDATE(), '%Y-%m-01')
-     GROUP BY b.id, b.amount_limit, c.name
-     LIMIT 8`,
-    [userId, userId]
+  const budgets = await section(
+    'budgets',
+    async () => {
+      const [rows] = await pool.query(
+        `SELECT
+          COALESCE(c.name, 'Overall') AS name,
+          b.amount_limit,
+          COALESCE(SUM(e.amount), 0) AS spent
+         FROM budgets b
+         LEFT JOIN categories c ON b.category_id = c.id
+         LEFT JOIN expenses e ON b.category_id = e.category_id
+           AND e.expense_date BETWEEN b.month AND LAST_DAY(b.month)
+           AND e.user_id = ?
+         WHERE b.user_id = ?
+           AND b.month = DATE_FORMAT(CURDATE(), '%Y-%m-01')
+         GROUP BY b.id, b.amount_limit, c.name
+         LIMIT 8`,
+        [userId, userId]
+      );
+      return rows;
+    },
+    null
   );
 
   // Recent transactions (last 10)
-  const [recentTransactions] = await pool.query(
-    `SELECT e.title, e.amount, e.expense_date, c.name AS category_name, e.transaction_type
-     FROM expenses e
-     JOIN categories c ON c.id = e.category_id
-     WHERE e.user_id = ?
-     ORDER BY e.expense_date DESC
-     LIMIT 10`,
-    [userId]
+  // Production schema: expenses has `note` (no `title` column) — see schema.sql.
+  const recentTransactions = await section(
+    'recentTransactions',
+    async () => {
+      const [rows] = await pool.query(
+        `SELECT e.note, e.amount, e.expense_date, c.name AS category_name, e.transaction_type
+         FROM expenses e
+         JOIN categories c ON c.id = e.category_id
+         WHERE e.user_id = ?
+         ORDER BY e.expense_date DESC
+         LIMIT 10`,
+        [userId]
+      );
+      return rows;
+    },
+    null
   );
 
   // Recurring transactions
-  const [recurringTransactions] = await pool.query(
-    `SELECT rt.type, rt.amount, c.name AS category_name, rt.frequency, rt.note
-     FROM recurring_transactions rt
-     LEFT JOIN categories c ON rt.category_id = c.id
-     WHERE rt.user_id = ? AND rt.is_active = 1
-     LIMIT 10`,
-    [userId]
+  const recurringTransactions = await section(
+    'recurringTransactions',
+    async () => {
+      const [rows] = await pool.query(
+        `SELECT rt.type, rt.amount, c.name AS category_name, rt.frequency, rt.note
+         FROM recurring_transactions rt
+         LEFT JOIN categories c ON rt.category_id = c.id
+         WHERE rt.user_id = ? AND rt.is_active = 1
+         LIMIT 10`,
+        [userId]
+      );
+      return rows;
+    },
+    null
   );
 
   // Goals
-  const [goals] = await pool.query(
-    `SELECT name, target_amount, saved_amount, target_date, priority
-     FROM goals
-     WHERE user_id = ? AND is_completed = 0
-     LIMIT 5`,
-    [userId]
+  const goals = await section(
+    'goals',
+    async () => {
+      const [rows] = await pool.query(
+        `SELECT name, target_amount, saved_amount, target_date, priority
+         FROM goals
+         WHERE user_id = ? AND is_completed = 0
+         LIMIT 5`,
+        [userId]
+      );
+      return rows;
+    },
+    null
   );
 
   // Health score
-  const [health] = await pool.query(
-    'SELECT score FROM financial_health WHERE user_id = ? ORDER BY created_at DESC LIMIT 1',
-    [userId]
+  const health = await section(
+    'healthScore',
+    async () => {
+      const [rows] = await pool.query(
+        'SELECT score FROM financial_health WHERE user_id = ? ORDER BY created_at DESC LIMIT 1',
+        [userId]
+      );
+      return rows;
+    },
+    null
   );
 
   // Total transactions count
-  const [[txCount]] = await pool.query(
-    `SELECT COUNT(*) as count FROM expenses WHERE user_id = ?
-     AND expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-     AND expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')`,
-    [userId]
+  const transactionCount = await section(
+    'transactionCount',
+    async () => {
+      const [[row]] = await pool.query(
+        `SELECT COUNT(*) as count FROM expenses WHERE user_id = ?
+         AND expense_date >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+         AND expense_date < DATE_FORMAT(DATE_ADD(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-01')`,
+        [userId]
+      );
+      return Number(row?.count) || 0;
+    },
+    null
   );
 
   return {
-    userFirstName: String(user[0]?.full_name || 'User').split(' ')[0],
+    userFirstName: userRows
+      ? String(userRows[0]?.full_name || 'User').split(' ')[0]
+      : null,
     today: now.toISOString().split('T')[0],
     currentMonth: now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }),
-    thisMonthSpending: Number(thisMonth.total) || 0,
-    lastMonthSpending: Number(lastMonthData.total) || 0,
-    thisMonthIncome: Number(thisMonthIncome.total) || 0,
-    thisMonthSavings: (Number(thisMonthIncome.total) || 0) - (Number(thisMonth.total) || 0),
-    transactionCount: Number(txCount.count) || 0,
-    topCategories: topCategories.map((r) => ({
-      category: r.category_name,
-      amount: Number(r.total_amount) || 0,
-    })),
-    allCategories: allCategories.map((r) => ({
-      category: r.category_name,
-      amount: Number(r.total_amount) || 0,
-    })),
-    lastMonthCategories: lastMonthCategories.map((r) => ({
-      category: r.category_name,
-      amount: Number(r.total_amount) || 0,
-    })),
-    budgets: budgets.map((b) => ({
-      name: b.name,
-      limit: Number(b.amount_limit) || 0,
-      spent: Number(b.spent) || 0,
-      remaining: (Number(b.amount_limit) || 0) - (Number(b.spent) || 0),
-      usagePercent: b.amount_limit > 0 ? Math.round((Number(b.spent) / Number(b.amount_limit)) * 100) : 0,
-    })),
-    recentTransactions: recentTransactions.map((t) => ({
-      title: t.title,
-      amount: Number(t.amount),
-      date: t.expense_date,
-      category: t.category_name,
-      type: t.transaction_type,
-    })),
-    recurringTransactions: recurringTransactions.map((r) => ({
-      type: r.type,
-      amount: Number(r.amount),
-      category: r.category_name,
-      frequency: r.frequency,
-      note: r.note,
-    })),
-    goals: goals.map((g) => ({
-      name: g.name,
-      target: Number(g.target_amount),
-      saved: Number(g.saved_amount),
-      targetDate: g.target_date,
-      priority: g.priority,
-    })),
-    healthScore: health[0] ? Number(health[0].score) : null,
+    thisMonthSpending,
+    lastMonthSpending,
+    thisMonthIncome,
+    // Savings is only computable when BOTH inputs are known — never derived
+    // from a partial pair (that would fabricate a number).
+    thisMonthSavings:
+      thisMonthIncome !== null && thisMonthSpending !== null
+        ? thisMonthIncome - thisMonthSpending
+        : null,
+    transactionCount,
+    // Failed sections stay `null` (data unavailable); succeeded ones keep their
+    // normal array shape. `contextFailures` names exactly which are null.
+    topCategories:
+      topCategories === null ? null : topCategories.map((r) => ({
+        category: r.category_name,
+        amount: Number(r.total_amount) || 0,
+      })),
+    allCategories:
+      allCategories === null ? null : allCategories.map((r) => ({
+        category: r.category_name,
+        amount: Number(r.total_amount) || 0,
+      })),
+    lastMonthCategories:
+      lastMonthCategories === null ? null : lastMonthCategories.map((r) => ({
+        category: r.category_name,
+        amount: Number(r.total_amount) || 0,
+      })),
+    budgets:
+      budgets === null ? null : budgets.map((b) => ({
+        name: b.name,
+        limit: Number(b.amount_limit) || 0,
+        spent: Number(b.spent) || 0,
+        remaining: (Number(b.amount_limit) || 0) - (Number(b.spent) || 0),
+        usagePercent: b.amount_limit > 0 ? Math.round((Number(b.spent) / Number(b.amount_limit)) * 100) : 0,
+      })),
+    recentTransactions:
+      recentTransactions === null ? null : recentTransactions.map((t) => ({
+        title: t.note,
+        amount: Number(t.amount),
+        date: t.expense_date,
+        category: t.category_name,
+        type: t.transaction_type,
+      })),
+    recurringTransactions:
+      recurringTransactions === null ? null : recurringTransactions.map((r) => ({
+        type: r.type,
+        amount: Number(r.amount),
+        category: r.category_name,
+        frequency: r.frequency,
+        note: r.note,
+      })),
+    goals:
+      goals === null ? null : goals.map((g) => ({
+        name: g.name,
+        target: Number(g.target_amount),
+        saved: Number(g.saved_amount),
+        targetDate: g.target_date,
+        priority: g.priority,
+      })),
+    healthScore: health && health[0] ? Number(health[0].score) : null,
+    // Sections that could not be retrieved (empty on the happy path). The
+    // prompt instructs the model to treat missing data honestly.
+    contextFailures: failedSections,
   };
 }
 
@@ -1219,6 +1351,7 @@ You handle BOTH financial questions AND general conversation naturally.
 ## RULES
 - When answering finance questions, ALWAYS use the provided financial context data. Never invent numbers.
 - If the context lacks the data needed (e.g. "current balance" when no balance is tracked), say so honestly instead of inventing it.
+- A context value of null means that section could not be retrieved right now (its name is listed in contextFailures) — treat it as "unavailable", not as zero, and never substitute a guess for it. Other sections that do have values are still valid and usable.
 - Keep responses concise (max 120 words) but complete.
 - Use ₹ and Indian digit grouping for money (e.g. ₹4,200). Never use $.
 - Be warm, friendly, and conversational — not robotic.
@@ -1402,12 +1535,60 @@ function isTransactionSearchIntent(query) {
 }
 
 // ── Phase D: Intent Detection for Edit, Delete, and Recurring ────────────────
-const TRANSACTION_EDIT_RE = /\b(change|update|edit|modify|correct|badal|badlo|karo\s+\d+|change\s+(?:my\s+)?(?:last|latest|\d+)?\s*(?:transaction|expense|category|amount|description|note))\b/i;
-const TRANSACTION_DELETE_RE = /\b(delete|remove|hatao|hata\s+do|cancel|mitao)\b[^.?]*\b(transaction|expense|purchase|kharcha|\d+|pizza|uber|swiggy|petrol|entry)\b/i;
-const RECURRING_MANAGE_RE = /\b(recurring|subscription|cadence|har\s+mahine|every\s+month|sip|rent|netflix|spotify|gym)\b/i;
+//
+// Tightened after the Phase D production review: a mutation request must show
+// BOTH an action verb AND a concrete transaction/recurring target in the same
+// clause. Bare recurring nouns ("sip", "subscription", "recurring", "rent",
+// "gym"...) or bare edit verbs no longer qualify on their own, so conceptual
+// questions ("What is a SIP?", "Why are subscriptions expensive?",
+// "What is recurring billing?") stay on the general conversation path
+// instead of paying tool-path latency.
+
+// Conceptual-question openers: these never start a genuine mutation command,
+// so the query is answered by the general path (unless a rule/search handler
+// owns it earlier in the routing chain).
+const MUTATION_QUESTION_OPENER_RE =
+  /^\s*(?:who|what|why|when|where|which|how|explain|define|describe|tell\s+me|meaning\s+of)\b/i;
+
+// Objects a mutation verb may act on — transaction records plus the recurring
+// entities Phase D manages (subscription/rent/gym payments etc.).
+const MUTATION_OBJECT_RE =
+  '(?:transaction|transactions|expense|expenses|purchase|purchases|kharcha|entry|payment|payments|subscription|subscriptions|recurring|rent|gym|netflix|spotify|cadence|membership|sip|emi|budget|amount|category|description|note|bill|bills|pizza|uber|swiggy|petrol|salary|grocery|groceries|\\d+)';
+
+// Edit verbs (imperative + Hinglish), with the target in the same clause.
+// Accepts both orders: "edit my last transaction" / "my last transaction, edit it".
+const TRANSACTION_EDIT_RE = new RegExp(
+  `(?:\\b(?:change|update|edit|modify|correct|badal|badlo)\\b[^.?!]*${MUTATION_OBJECT_RE}` +
+    `|${MUTATION_OBJECT_RE}[^.?!]*\\b(?:change|update|edit|modify|correct|badal|badlo)\\b` +
+    `|\\bkaro\\s+\\d+\\b)`,
+  'i'
+);
+
+// Delete verbs must appear with a concrete target in the same clause —
+// either order: "delete my 500 pizza expense" / "mera last transaction delete karo".
+const TRANSACTION_DELETE_RE = new RegExp(
+  `(?:\\b(?:delete|remove|cancel|mitao|hatao|hata\\s+do)\\b[^.?]*${MUTATION_OBJECT_RE}` +
+    `|${MUTATION_OBJECT_RE}[^.?]*\\b(?:delete|remove|cancel|mitao|hatao|hata\\s+do)\\b)`,
+  'i'
+);
+
+// Recurring management: a recurring noun AND a management verb in the same
+// clause (either order). The noun alone is only a topic mention — "What is a
+// SIP subscription?" — and must not enter the mutation workflow.
+const RECURRING_NOUN_RE =
+  '(?:recurring|subscription|subscriptions|cadence|har\\s+mahine|every\\s+month|sip|rent|netflix|spotify|gym|membership|emi)';
+const RECURRING_ACTION_RE =
+  '(?:show|list|view|edit|update|change|delete|remove|cancel|pause|resume|stop|start|skip|disable|enable|manage|add|create|set|badal|badlo|band\\s+karo|chalu\\s+karo)';
+const RECURRING_MANAGE_RE = new RegExp(
+  `(?:\\b${RECURRING_ACTION_RE}\\b[^.?!]*\\b${RECURRING_NOUN_RE}\\b` +
+    `|\\b${RECURRING_NOUN_RE}\\b[^.?!]*\\b${RECURRING_ACTION_RE}\\b)`,
+  'i'
+);
 
 function isTransactionMutationIntent(query) {
   if (!query || typeof query !== 'string') return false;
+  // A conceptual question opener can never be a mutation command.
+  if (MUTATION_QUESTION_OPENER_RE.test(query)) return false;
   return TRANSACTION_EDIT_RE.test(query) || TRANSACTION_DELETE_RE.test(query) || RECURRING_MANAGE_RE.test(query);
 }
 

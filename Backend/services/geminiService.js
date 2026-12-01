@@ -1,12 +1,75 @@
 const axios = require('axios');
 
-const GEMINI_TIMEOUT_MS = 8000;
+// ── Tunables (all overridable via environment WITHOUT changing defaults) ─────
+// Per-attempt HTTP timeout. 8000ms matches the previous hardcoded value.
+const DEFAULT_GEMINI_TIMEOUT_MS = 8000;
+// Global deadline for the ENTIRE four-model ladder. Previously the ladder had
+// no overall bound: 4 models x 15s timeouts + 503 retry sleeps could exceed
+// 60s before returning a generic fallback. 20s keeps headroom for one fast
+// attempt + one fallback while bounding worst-case latency.
+const DEFAULT_LADDER_DEADLINE_MS = 20000;
+// Circuit-breaker cooldown: after a COMPLETE ladder failure, skip Gemini
+// entirely for this long (fail fast with CIRCUIT_OPEN) so a degraded provider
+// does not add ladder latency to every request.
+const DEFAULT_BREAKER_COOLDOWN_MS = 30000;
+
+function intFromEnv(name, fallback) {
+  const raw = Number.parseInt(process.env[name], 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+
+// Read at call time (not module-load time) so tests and operators can tune
+// values without restarting or editing code.
+const geminiAttemptTimeoutMs = () => intFromEnv('GEMINI_TIMEOUT_MS', DEFAULT_GEMINI_TIMEOUT_MS);
+const ladderDeadlineMs = () => intFromEnv('GEMINI_LADDER_DEADLINE_MS', DEFAULT_LADDER_DEADLINE_MS);
+const breakerCooldownMs = () => intFromEnv('GEMINI_BREAKER_COOLDOWN_MS', DEFAULT_BREAKER_COOLDOWN_MS);
+
 // Model ladder (verified live against the Gemini API on 2026-10-03):
 //   gemini-3.7-flash      -> live, primary, reliable reasoning & tool support
 //   gemini-3.6-flash      -> fallback
 //   gemini-flash-latest  -> live, Google's maintained alias (auto-tracks flash)
 //   gemini-3.8-flash     -> newest stable flash
 const GENERATE_MODELS = ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-flash-latest', 'gemini-3.8-flash'];
+
+// ── Circuit breaker ──────────────────────────────────────────────────────────
+// Opens after a COMPLETE ladder failure (every model failed or the global
+// deadline was hit). While open, generateContent fails fast with
+// CIRCUIT_OPEN instead of burning another full ladder. After the cooldown the
+// breaker becomes half-open: the next request is allowed through as a trial
+// and either resets it (success) or re-opens it (failure).
+//
+// Concurrency safety: Node runs this module on a single thread and every
+// state transition below is a synchronous read-modify-write with no `await`
+// in between, so concurrent requests observe consistent state — no lost
+// updates, no torn transitions.
+const breaker = { openedAt: 0, consecutiveLadderFailures: 0 };
+
+function circuitBreakerState(now = Date.now()) {
+  if (!breaker.openedAt) return 'closed';
+  if (now - breaker.openedAt >= breakerCooldownMs()) return 'half-open';
+  return 'open';
+}
+
+function circuitBreakerAllowsRequest(now = Date.now()) {
+  return circuitBreakerState(now) !== 'open';
+}
+
+function circuitBreakerOnLadderFailure(now = Date.now()) {
+  breaker.consecutiveLadderFailures += 1;
+  // Opens when closed; restarts the cooldown when already open/half-open.
+  breaker.openedAt = now;
+}
+
+function circuitBreakerOnSuccess() {
+  breaker.consecutiveLadderFailures = 0;
+  breaker.openedAt = 0;
+}
+
+/** Test/diagnostic hook — returns the breaker to closed with zero failures. */
+function resetCircuitBreaker() {
+  breaker.consecutiveLadderFailures = 0;
+  breaker.openedAt = 0;
+}
 const EMBEDDING_MODEL = 'text-embedding-004';
 const GENERATE_MODEL = GENERATE_MODELS[0];
 
@@ -135,7 +198,7 @@ function classifyGeminiError(err) {
   };
 }
 
-function logGeminiFailure(context, classified, durationMs, model) {
+function logGeminiFailure(context, classified, durationMs, model, extra = {}) {
   const payload = {
     context,
     reason: classified.reason,
@@ -144,6 +207,11 @@ function logGeminiFailure(context, classified, durationMs, model) {
     googleMessage: classified.googleMessage,
     model: model || null,
     durationMs,
+    // Telemetry only — no keys, tokens, prompts or user data.
+    attempt: extra.attempt ?? null,
+    attemptDurationMs: extra.attemptDurationMs ?? durationMs,
+    totalLadderDurationMs: extra.totalLadderDurationMs ?? null,
+    breakerState: extra.breakerState ?? null,
   };
 
   if (isDev()) {
@@ -271,25 +339,72 @@ async function generateContent({
     requestBody.tools = tools;
   }
 
+  // ── Circuit breaker: fail fast while the provider is known-dead ──────────
+  const breakerStateAtEntry = circuitBreakerState();
+  if (!circuitBreakerAllowsRequest()) {
+    console.warn('[Gemini] circuit breaker OPEN — skipping model ladder:', {
+      context: 'generateContent',
+      reason: 'CIRCUIT_OPEN',
+      breakerState: breakerStateAtEntry,
+      cooldownMs: breakerCooldownMs(),
+      consecutiveLadderFailures: breaker.consecutiveLadderFailures,
+      totalLadderDurationMs: 0,
+    });
+    return {
+      ok: false,
+      reason: 'CIRCUIT_OPEN',
+      httpStatus: null,
+      googleStatus: null,
+      googleMessage: `Gemini circuit breaker open for another ${Math.max(
+        0,
+        breakerCooldownMs() - (Date.now() - breaker.openedAt)
+      )}ms`,
+      text: null,
+      json: null,
+      functionCalls: null,
+      durationMs: Date.now() - started,
+      cached: false,
+      model: null,
+      breakerState: breakerStateAtEntry,
+    };
+  }
+
+  // ── Global deadline for the COMPLETE ladder ──────────────────────────────
+  // Binds worst-case latency: each attempt's HTTP timeout is clipped to the
+  // time remaining, and no new model is started after the deadline.
+  const deadlineAt = started + ladderDeadlineMs();
+
   let lastFailure = null;
+  let deadlineExceeded = false;
 
   for (const model of GENERATE_MODELS) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      deadlineExceeded = true;
+      break;
+    }
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     let attempt = 0;
     while (true) {
       attempt++;
+      const attemptStarted = Date.now();
+      const attemptBudgetMs = Math.max(
+        1,
+        Math.min(timeoutMs || geminiAttemptTimeoutMs(), deadlineAt - attemptStarted)
+      );
       try {
         const response = await axios.post(
           endpoint,
           requestBody,
           {
-            timeout: timeoutMs || GEMINI_TIMEOUT_MS,
+            timeout: attemptBudgetMs,
             headers: { 'Content-Type': 'application/json' },
           },
         );
 
         const candidate = response?.data?.candidates?.[0];
         const parts = candidate?.content?.parts || [];
+        const attemptDurationMs = Date.now() - attemptStarted;
         const durationMs = Date.now() - started;
         const usageMetadata = response?.data?.usageMetadata || null;
 
@@ -315,13 +430,20 @@ async function generateContent({
             googleMessage: 'Empty candidate text and no function calls',
             googleError: response.data || null,
           };
-          logGeminiFailure('generateContent', emptyFailure, durationMs, model);
+          logGeminiFailure('generateContent', emptyFailure, durationMs, model, {
+            attempt,
+            attemptDurationMs,
+            totalLadderDurationMs: durationMs,
+            breakerState: circuitBreakerState(),
+          });
           lastFailure = { ...emptyFailure, model };
           break;
         }
 
         const json = text ? extractJsonObject(text) : null;
         logGeminiSuccess('generateContent', { model, durationMs, usageMetadata, cached: false });
+        // A successful response proves the provider is healthy again.
+        circuitBreakerOnSuccess();
 
         const result = {
           ok: true,
@@ -334,6 +456,7 @@ async function generateContent({
           cached: false,
           model,
           usageMetadata,
+          breakerState: circuitBreakerState(),
         };
 
         if (cacheKey && !tools) {
@@ -352,8 +475,14 @@ async function generateContent({
         return result;
       } catch (err) {
         const classified = classifyGeminiError(err);
+        const attemptDurationMs = Date.now() - attemptStarted;
         lastFailure = { ...classified, model };
-        logGeminiFailure('generateContent', classified, Date.now() - started, model);
+        logGeminiFailure('generateContent', classified, Date.now() - started, model, {
+          attempt,
+          attemptDurationMs,
+          totalLadderDurationMs: Date.now() - started,
+          breakerState: circuitBreakerState(),
+        });
 
         // Missing model -> try the next model in the ladder
         if (classified.reason === 'MODEL_NOT_FOUND') {
@@ -364,7 +493,17 @@ async function generateContent({
         }
         if (classified.reason === 'QUOTA_EXCEEDED' || classified.httpStatus === 503) {
           if (classified.httpStatus === 503 && attempt < 2) {
-            await new Promise((resolve) => setTimeout(resolve, 1200));
+            // Never let the retry sleep push us past the global deadline.
+            const retryDelayMs = Math.min(1200, Math.max(0, deadlineAt - Date.now()));
+            if (retryDelayMs <= 0 || Date.now() + retryDelayMs >= deadlineAt) {
+              deadlineExceeded = true;
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            if (Date.now() >= deadlineAt) {
+              deadlineExceeded = true;
+              break;
+            }
             continue;
           }
           break;
@@ -381,10 +520,37 @@ async function generateContent({
           durationMs: Date.now() - started,
           cached: false,
           model,
+          breakerState: circuitBreakerState(),
         };
       }
     }
+    if (deadlineExceeded) break;
   }
+
+  const totalLadderDurationMs = Date.now() - started;
+  if (deadlineExceeded && (!lastFailure || lastFailure.reason !== 'DEADLINE_EXCEEDED')) {
+    lastFailure = {
+      reason: 'DEADLINE_EXCEEDED',
+      httpStatus: null,
+      googleStatus: null,
+      googleMessage: `Global ladder deadline of ${ladderDeadlineMs()}ms exceeded`,
+      model: lastFailure?.model || null,
+    };
+  }
+
+  // A COMPLETE ladder failure (all models failed / deadline hit) opens the
+  // breaker so subsequent requests fail fast during the cooldown.
+  circuitBreakerOnLadderFailure();
+  console.warn('[Gemini] model ladder exhausted:', {
+    context: 'generateContent',
+    reason: lastFailure?.reason || 'API_FAILURE',
+    model: lastFailure?.model || null,
+    totalLadderDurationMs,
+    ladderDeadlineMs: ladderDeadlineMs(),
+    breakerState: circuitBreakerState(),
+    consecutiveLadderFailures: breaker.consecutiveLadderFailures,
+    cooldownMs: breakerCooldownMs(),
+  });
 
   return {
     ok: false,
@@ -395,9 +561,10 @@ async function generateContent({
     text: null,
     json: null,
     functionCalls: null,
-    durationMs: Date.now() - started,
+    durationMs: totalLadderDurationMs,
     cached: false,
     model: lastFailure?.model || null,
+    breakerState: circuitBreakerState(),
   };
 }
 
@@ -528,6 +695,9 @@ module.exports = {
   classifyGeminiError,
   extractJsonObject,
   sanitizePromptText,
+  // Circuit-breaker introspection (used by tests / diagnostics; no secrets).
+  resetCircuitBreaker,
+  circuitBreakerState,
   GENERATE_MODEL,
   EMBEDDING_MODEL,
 };

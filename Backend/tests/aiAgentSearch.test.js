@@ -148,9 +148,9 @@ before(async () => {
   // Insert test expenses for userA
   const insertExpense = async (userId, categoryId, amount, date, note, type = 'expense') => {
     const [r] = await pool.query(
-      `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [userId, categoryId, amount, date, note, note, type]
+      `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [userId, categoryId, amount, date, note, type]
     );
     return r.insertId;
   };

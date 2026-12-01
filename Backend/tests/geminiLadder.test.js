@@ -30,7 +30,7 @@ axios.post = async (url, body, config) => {
   return handler(model, calls.length, config);
 };
 
-const { generateContent } = require('../services/geminiService');
+const { generateContent, resetCircuitBreaker } = require('../services/geminiService');
 
 // The ladder as declared in the service, read from source so the test cannot
 // silently drift if the model list is ever reordered or extended.
@@ -66,6 +66,9 @@ const okResponse = (text) => ({
 beforeEach(() => {
   calls = [];
   handler = () => okResponse('{"answer":"ok","confidence":90,"category":"general"}');
+  // A previous test may have exhausted the ladder and opened the circuit
+  // breaker; each test must start from a closed breaker.
+  resetCircuitBreaker();
 });
 
 // ── The fix: TIMEOUT falls through instead of aborting the ladder ────────────

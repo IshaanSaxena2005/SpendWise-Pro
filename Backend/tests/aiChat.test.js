@@ -69,20 +69,20 @@ before(async () => {
 
   // User A: one expense this month, one last month (deterministic totals).
   await pool.query(
-    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-     VALUES (?, ?, ?, DATE_FORMAT(CURDATE(), '%Y-%m-05'), 'Groceries', 'Groceries', 'expense')`,
+    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+     VALUES (?, ?, ?, DATE_FORMAT(CURDATE(), '%Y-%m-05'), 'Groceries', 'expense')`,
     [userA, foodCatA, THIS_MONTH_SPENT]
   );
   await pool.query(
-    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-     VALUES (?, ?, ?, DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-05'), 'LastMonthFood', 'LastMonthFood', 'expense')`,
+    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+     VALUES (?, ?, ?, DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-05'), 'LastMonthFood', 'expense')`,
     [userA, foodCatA, LAST_MONTH_SPENT]
   );
 
   // User B: a uniquely identifiable expense that must never leak into user A's context.
   await pool.query(
-    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-     VALUES (?, ?, ?, DATE_FORMAT(CURDATE(), '%Y-%m-06'), 'SECRET_TRIP_MARKER', 'SECRET_TRIP_MARKER', 'expense')`,
+    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+     VALUES (?, ?, ?, DATE_FORMAT(CURDATE(), '%Y-%m-06'), 'SECRET_TRIP_MARKER', 'expense')`,
     [userB, travelCatB, 7777]
   );
 });

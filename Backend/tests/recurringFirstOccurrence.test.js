@@ -188,10 +188,19 @@ test('A2. first occurrence keeps the title/goal supplied for that first transact
     baseRule({ frequency: 'monthly', title: 'Electricity bill', goal_id: goal.insertId })
   );
 
-  const [rows] = await pool.query('SELECT title, goal_id FROM expenses WHERE recurring_transaction_id = ?', [created.id]);
+  // Schema-aware assertions: `goal_id` is canonical (migration 004), but a
+  // `title` column on expenses exists ONLY on databases whose schema has
+  // drifted from schema.sql — production does NOT have it, and the service
+  // correctly omits the column from its INSERT when absent. Probe first so
+  // this test is valid against both the drifted and the faithful schema.
+  const [titleCols] = await pool.query("SHOW COLUMNS FROM expenses LIKE 'title'");
+  const [rows] = await pool.query('SELECT goal_id FROM expenses WHERE recurring_transaction_id = ?', [created.id]);
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].title, 'Electricity bill');
   assert.equal(Number(rows[0].goal_id), Number(goal.insertId));
+  if (titleCols.length > 0) {
+    const [t] = await pool.query('SELECT title FROM expenses WHERE recurring_transaction_id = ?', [created.id]);
+    assert.equal(t[0].title, 'Electricity bill');
+  }
 
   await pool.query('DELETE FROM goals WHERE id = ?', [goal.insertId]);
 });

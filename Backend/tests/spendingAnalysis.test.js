@@ -48,8 +48,8 @@ async function mkUser(key) {
 async function addExpense(userId, categoryName, amount, type = 'expense') {
   const categoryId = await ensureCategory(userId, categoryName);
   await pool.query(
-    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-     VALUES (?, ?, ?, DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-05'), 'lm', 'lm', ?)`,
+    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+     VALUES (?, ?, ?, DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-05'), 'lm', ?)`,
     [userId, categoryId, amount, type]
   );
 }
@@ -62,8 +62,8 @@ before(async () => {
   // A second, older transaction in Food so the "N transactions" hint is real.
   const foodIdA = await ensureCategory(a, 'Food');
   await pool.query(
-    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, title, transaction_type)
-     VALUES (?, ?, ?, DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-09'), 'lm2', 'lm2', 'expense')`,
+    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, transaction_type)
+     VALUES (?, ?, ?, DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 1 MONTH), '%Y-%m-09'), 'lm2', 'expense')`,
     [a, foodIdA, EXTRA_FOOD]
   );
 
