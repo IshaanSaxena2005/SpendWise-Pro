@@ -76,6 +76,21 @@ function expenseClarificationPrompt(query) {
   return 'I need a bit more detail — what amount, for what, and on which date?';
 }
 
+// Language-aware reply for an EDIT/DELETE/RECURRING request that produced NO
+// tool call at all. Handing a write request to the tool-less general model would
+// let it narrate a change that never happened, so an unexecuted mutation is
+// always reported as "not done" and the user is asked to rephrase.
+function mutationNotExecutedReply(query) {
+  const lang = detectChatLanguage(query);
+  if (lang === 'hinglish') {
+    return 'Yeh change maine complete nahi kiya — please thoda clear likhein (jaise "mera last transaction ₹200 kar do" ya "Zinger transaction delete karo"), phir kar dunga.';
+  }
+  if (lang === 'hi') {
+    return 'मैंने यह बदलाव पूरा नहीं किया — कृपया साफ़-साफ़ लिखें (जैसे "मेरा पिछला transaction ₹200 कर दो" या "Zinger transaction delete करो"), फिर कर दूँगा।';
+  }
+  return "I haven't made that change yet. Please rephrase it clearly — for example, \"update my last transaction to ₹200\" or \"delete the Zinger transaction\" — and I'll apply it.";
+}
+
 // A tool-turn prose reply that sounds like a completed write. When no function
 // call was made nothing was written, so such a reply must never reach the user.
 const PROSE_WRITE_CLAIM_RE =
@@ -1839,40 +1854,74 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
   }
 
   if (toolName === 'edit_transaction') {
-    if (!confirmationText) {
-      confirmationText = toolResult.message || (toolResult.success ? 'Transaction updated successfully.' : 'Failed to update transaction.');
+    // Never trust the model's Turn-2 prose for an edit outcome: it narrates a
+    // successful update even when the tool reported a failure or a no-op. The
+    // reply is built purely from the tool result, so a failed/absent update can
+    // never be reported to the user as a success.
+    if (!toolResult.success) {
+      return {
+        response: toolResult.message || 'Failed to update the transaction.',
+        actionExecuted:
+          toolResult.status === 'ambiguous'
+            ? { type: 'transaction_ambiguous', matches: toolResult.matches }
+            : null,
+        requiresDataRefresh: false,
+      };
     }
+    const t = toolResult.transaction || {};
+    const lang = detectChatLanguage(userQuery);
+    confirmationText =
+      lang === 'hinglish'
+        ? `Ho gaya! Transaction #${t.id} ab ₹${t.amount} (${t.category_name}) — "${t.description}" (${t.expense_date}) hai.`
+        : lang === 'hi'
+        ? `हो गया! Transaction #${t.id} अब ₹${t.amount} (${t.category_name}) — "${t.description}" (${t.expense_date}) है।`
+        : `Updated transaction #${t.id} to ₹${t.amount} (${t.category_name} – "${t.description}" on ${t.expense_date}).`;
     return {
       response: confirmationText,
-      actionExecuted: toolResult.success
-        ? {
-            type: 'transaction_updated',
-            data: {
-              previous: toolResult.previous,
-              transaction: toolResult.transaction,
-            },
-          }
-        : (toolResult.status === 'ambiguous' ? { type: 'transaction_ambiguous', matches: toolResult.matches } : null),
-      requiresDataRefresh: toolResult.success === true,
+      actionExecuted: {
+        type: 'transaction_updated',
+        data: {
+          previous: toolResult.previous,
+          transaction: t,
+        },
+      },
+      requiresDataRefresh: true,
     };
   }
 
   if (toolName === 'delete_transaction') {
-    if (!confirmationText) {
-      confirmationText = toolResult.message || (toolResult.deleted ? 'Transaction deleted successfully.' : 'Please confirm deletion.');
+    // Deletion is a two-step, user-confirmed flow. A confirmation token only
+    // means the deletion was PREPARED, not performed — so the model's prose must
+    // never be reused here (it says "removed" after merely preparing). A
+    // deletion is only ever reported once the tool actually deleted the row.
+    if (toolResult.deleted) {
+      const t = toolResult.transaction || {};
+      confirmationText =
+        toolResult.message ||
+        `Deleted ${t.transaction_type} of ₹${t.amount} (${t.category_name} – "${t.description}") successfully.`;
+      return {
+        response: confirmationText,
+        actionExecuted: { type: 'transaction_deleted', data: t },
+        requiresDataRefresh: true,
+      };
+    }
+    if (toolResult.requires_confirmation) {
+      return {
+        response: toolResult.message || 'Please confirm the deletion to proceed.',
+        actionExecuted: {
+          type: 'delete_confirmation_required',
+          data: {
+            confirm_token: toolResult.confirm_token,
+            transaction: toolResult.transaction,
+          },
+        },
+        requiresDataRefresh: false,
+      };
     }
     return {
-      response: confirmationText,
-      actionExecuted: toolResult.requires_confirmation
-        ? {
-            type: 'delete_confirmation_required',
-            data: {
-              confirm_token: toolResult.confirm_token,
-              transaction: toolResult.transaction,
-            },
-          }
-        : (toolResult.deleted ? { type: 'transaction_deleted', data: toolResult.transaction } : null),
-      requiresDataRefresh: toolResult.deleted === true,
+      response: toolResult.message || 'Could not prepare the deletion.',
+      actionExecuted: null,
+      requiresDataRefresh: false,
     };
   }
 
@@ -2021,8 +2070,18 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
         });
         return agentResult;
       }
+      // A mutation-intent query returned NO tool call. Falling through would
+      // hand a write request to the tool-less general model, which narrates a
+      // change it never made. Report "not done" explicitly instead, so an
+      // unexecuted edit/delete can never be shown as a success.
+      console.log('[AI Chat]', {
+        source: 'mutation_not_executed',
+        durationMs: Date.now() - started,
+      });
+      return mutationNotExecutedReply(safeQuery);
     } catch (err) {
-      console.error('[AI Chat] mutation tool-call path failed, falling through:', err.message);
+      console.error('[AI Chat] mutation tool-call path failed:', err.message);
+      return mutationNotExecutedReply(safeQuery);
     }
   }
 

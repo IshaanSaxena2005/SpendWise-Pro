@@ -69,8 +69,10 @@ const {
   mapOpenAIResponse,
   classifyFallbackError,
 } = require('../services/fallbackProvider');
-const { callGeminiChatWithTools } = require('../services/aiChatService');
+const { callGeminiChatWithTools, handleAIChat } = require('../services/aiChatService');
 const { AI_TOOLS, executeCreateExpense } = require('../services/aiAgentService');
+const { executeConfirmDelete } = require('../services/transactionDeleteService');
+const { executeEditTransaction } = require('../services/transactionEditService');
 const { getIstDate } = require('../services/recurringExecutionService');
 const pool = require('../config/db');
 const { ensureCategory } = require('./helpers/ensureCategory');
@@ -668,4 +670,140 @@ test('a fallback-driven search_transactions call reaches the dispatcher and is p
   // The tool result was echoed back to the model on the second turn.
   const turn2 = fallbackCalls[1].body.messages;
   assert.ok(turn2.some((m) => m.role === 'tool'), 'the tool result is sent back for the follow-up turn');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Part 5 — edit/delete response truthfulness (production false-success bugs)
+//
+// Production showed the chatbot claiming "updated" / "removed" while the row was
+// unchanged. Root cause: the edit/delete packaging reused the model's Turn-2
+// prose, which narrates success even when the tool failed or only PREPARED a
+// deletion. The reply must come from the tool result alone.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const insertFoodExpense = async (amount, note) => {
+  const [ins] = await pool.query(
+    `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, is_recurring, recurring_transaction_id, transaction_type)
+     VALUES (?, (SELECT id FROM categories WHERE user_id = ? AND name = 'Food' LIMIT 1), ?, ?, ?, false, NULL, 'expense')`,
+    [userDB, userDB, amount, TODAY, note]
+  );
+  return ins.insertId;
+};
+
+test('a Groq edit tool call updates the row and reports the real new value', async () => {
+  geminiHandler = gemini503;
+  // Freshly inserted → same date, max id → this is the "last" transaction.
+  const targetId = await insertFoodExpense(111, 'EditTarget');
+
+  fallbackHandler = (url, body) => {
+    const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+    if (hasToolResult) return fallbackText('Your last transaction has been updated.');
+    return fallbackToolCall('edit_transaction', { relative_descriptor: 'last', new_amount: 222 });
+  };
+
+  const res = await callGeminiChatWithTools(userDB, 'update my last transaction to 222', EMAIL_DB, [], crypto.randomUUID());
+
+  assert.equal(res.actionExecuted?.type, 'transaction_updated');
+  assert.equal(res.actionExecuted.data.transaction.id, targetId, 'the LAST transaction is the one updated');
+  assert.equal(res.actionExecuted.data.transaction.amount, 222);
+  assert.equal(res.requiresDataRefresh, true);
+
+  const [rows] = await pool.query('SELECT amount FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(Number(rows[0].amount), 222, 'the database actually reflects the update');
+});
+
+test('a failed Groq edit is reported as a failure, not the model success prose', async () => {
+  geminiHandler = gemini503;
+  fallbackHandler = (url, body) => {
+    const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+    if (hasToolResult) return fallbackText('Your transaction has been updated successfully!');
+    return fallbackToolCall('edit_transaction', { transaction_id: 987654321, new_amount: 5 });
+  };
+
+  const res = await callGeminiChatWithTools(userDB, 'update transaction 987654321 to 5', EMAIL_DB, [], crypto.randomUUID());
+
+  assert.equal(res.actionExecuted, null, 'a failed edit reports no action');
+  assert.ok(!/updated successfully/i.test(res.response), 'the model prose must not be echoed on failure');
+  assert.equal(res.requiresDataRefresh, false);
+});
+
+test('a Groq edit identifies its target by description and updates only that row', async () => {
+  geminiHandler = gemini503;
+  const note = 'EditByDescTarget';
+  const targetId = await insertFoodExpense(500, note);
+  const otherId = await insertFoodExpense(500, 'EditByDescBystander');
+
+  fallbackHandler = (url, body) => {
+    const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+    if (hasToolResult) return fallbackText('Done, updated it.');
+    return fallbackToolCall('edit_transaction', { search_description: note, new_amount: 333, new_category_name: 'Food' });
+  };
+
+  const res = await callGeminiChatWithTools(userDB, `change my ${note} expense to 333`, EMAIL_DB, [], crypto.randomUUID());
+
+  assert.equal(res.actionExecuted?.type, 'transaction_updated');
+  assert.equal(res.actionExecuted.data.transaction.id, targetId, 'the described row is the one edited');
+  assert.equal(res.actionExecuted.data.transaction.amount, 333);
+  assert.equal(res.requiresDataRefresh, true);
+
+  const [hit] = await pool.query('SELECT amount FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(Number(hit[0].amount), 333, 'the described row is updated in the database');
+  const [untouched] = await pool.query('SELECT amount FROM expenses WHERE id = ? AND user_id = ?', [otherId, userDB]);
+  assert.equal(Number(untouched[0].amount), 500, 'an unrelated row is never modified');
+});
+
+test("editing another user's transaction is refused and never updates the row", async () => {
+  const note = 'CrossUserEditTarget';
+  const targetId = await insertFoodExpense(100, note);
+
+  // Same transaction id, but authenticated as a DIFFERENT user.
+  const res = await executeEditTransaction(userDB + 999999, 'intruder@test.com', { transaction_id: targetId, new_amount: 99999 });
+
+  assert.equal(res.success, false, 'a foreign transaction must not be editable');
+  assert.equal(res.status, 'not_found');
+  assert.ok(!/updated/i.test(res.message), 'no success wording on a refused edit');
+
+  const [row] = await pool.query('SELECT amount FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(Number(row[0].amount), 100, "the owner's row is unchanged");
+});
+
+test('a Groq delete call asks for confirmation and never claims the row was removed', async () => {
+  geminiHandler = gemini503;
+  const note = 'ZingerDeleteTarget';
+  const targetId = await insertFoodExpense(100, note);
+
+  // Turn 2 deliberately hallucinates success — the exact production symptom.
+  fallbackHandler = (url, body) => {
+    const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+    if (hasToolResult) return fallbackText("I've removed the Zinger transaction (₹100 on 1 Dec 2026).");
+    return fallbackToolCall('delete_transaction', { search_description: note });
+  };
+
+  const res = await callGeminiChatWithTools(userDB, 'delete the Zinger transaction', EMAIL_DB, [], crypto.randomUUID());
+
+  assert.equal(res.actionExecuted?.type, 'delete_confirmation_required');
+  assert.ok(res.actionExecuted.data.confirm_token, 'a confirmation token is issued');
+  assert.ok(!/removed|deleted/i.test(res.response), 'the reply must never claim the deletion happened');
+  assert.equal(res.requiresDataRefresh, false);
+
+  const [still] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(still.length, 1, 'the row still exists until the user explicitly confirms');
+
+  // Confirming with the issued token actually deletes it (end-to-end).
+  const del = await executeConfirmDelete(userDB, EMAIL_DB, { confirm_token: res.actionExecuted.data.confirm_token });
+  assert.equal(del.success, true);
+  const [gone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(gone.length, 0, 'confirming removes the row');
+});
+
+test('a mutation-intent query with no tool call is reported as not done', async () => {
+  geminiHandler = gemini503;
+  // The provider answers a WRITE request with prose and NO tool call.
+  fallbackHandler = () => fallbackText('Sure, I have updated your last transaction to 200.');
+
+  const res = await handleAIChat(userDB, 'update my last transaction to 200', [], EMAIL_DB, crypto.randomUUID());
+
+  assert.equal(typeof res, 'string');
+  assert.match(res, /haven't made that change/i, 'an unexecuted mutation is reported as not done');
+  assert.ok(!/has been updated|updated your/i.test(res), 'the tool-less model prose must never be surfaced');
 });
