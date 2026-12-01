@@ -70,6 +70,7 @@ const {
   classifyFallbackError,
 } = require('../services/fallbackProvider');
 const { callGeminiChatWithTools } = require('../services/aiChatService');
+const { AI_TOOLS, executeCreateExpense } = require('../services/aiAgentService');
 const { getIstDate } = require('../services/recurringExecutionService');
 const pool = require('../config/db');
 const { ensureCategory } = require('./helpers/ensureCategory');
@@ -492,4 +493,179 @@ test('a fallback-driven create_expense writes exactly one row (no double write o
 
   const [rows] = await pool.query('SELECT id FROM expenses WHERE user_id = ? AND amount = ?', [userDB, 777]);
   assert.equal(rows.length, 1, 'the retried provider must not create a second expense');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Part 4 — Groq tool schema fidelity, failure propagation, duplicate safety
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('the real AI_TOOLS convert to complete OpenAI schemas and are sent on the request', async () => {
+  const out = toolsToOpenAI(AI_TOOLS);
+  const byName = new Map(out.map((t) => [t.function.name, t.function]));
+
+  // Every declared tool survives the conversion (create/search/edit/delete/recurring).
+  assert.deepEqual(
+    [...byName.keys()].sort(),
+    ['create_expense', 'delete_transaction', 'edit_transaction', 'manage_recurring_transactions', 'search_transactions']
+  );
+
+  const create = byName.get('create_expense');
+  assert.equal(create.parameters.type, 'object');
+  assert.deepEqual(create.parameters.required, ['amount', 'description', 'category_name']);
+  assert.equal(create.parameters.properties.amount.type, 'number');
+  assert.equal(create.parameters.properties.description.type, 'string');
+  assert.ok(create.parameters.properties.amount.description.length > 0, 'property descriptions preserved');
+  assert.deepEqual(create.parameters.properties.transaction_type.enum, ['expense', 'income']);
+  assert.ok(create.description.length > 0, 'tool description preserved');
+
+  // No uppercase JSON-Schema type may survive anywhere (Groq rejects it).
+  assert.ok(
+    !/"(OBJECT|STRING|NUMBER|INTEGER|BOOLEAN|ARRAY)"/.test(JSON.stringify(out)),
+    'all schema types are lowercased for the OpenAI-compatible wire format'
+  );
+
+  // The tools are actually attached to the outgoing request, with tool_choice.
+  await callFallbackProvider({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }], tools: AI_TOOLS });
+  assert.equal(fallbackCalls[0].body.tools.length, 5, 'all five tools are sent');
+  assert.equal(fallbackCalls[0].body.tool_choice, 'auto');
+});
+
+test('mapOpenAIResponse tolerates malformed tool-call arguments', () => {
+  const data = {
+    choices: [
+      {
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'create_expense', arguments: '{not valid json' } }],
+        },
+      },
+    ],
+  };
+
+  const mapped = mapOpenAIResponse(data);
+  assert.equal(mapped.functionCalls.length, 1);
+  // Unparseable arguments degrade to an empty object instead of throwing, so
+  // downstream validation turns it into a clarification, never a bad write.
+  assert.deepEqual(mapped.functionCalls[0].args, {});
+});
+
+test('a database failure is reported as the generic message and rolled back', async () => {
+  // Reproduces the production symptom: the idempotency claim is the first write,
+  // so a missing table (ER_NO_SUCH_TABLE) aborts the whole create_expense with
+  // the exact user-facing text the report quoted.
+  const origGetConnection = pool.getConnection;
+  const origQuery = pool.query;
+  const connLog = { commit: 0, rollback: 0, release: 0 };
+
+  pool.query = async (sql) => {
+    if (/FROM categories WHERE user_id/.test(sql)) return [[{ id: 1, name: 'Food' }]];
+    return [[]];
+  };
+  pool.getConnection = async () => ({
+    beginTransaction: async () => {},
+    commit: async () => { connLog.commit++; },
+    rollback: async () => { connLog.rollback++; },
+    release: () => { connLog.release++; },
+    query: async (sql) => {
+      if (sql.includes('INSERT INTO expense_idempotency_keys')) {
+        const err = new Error("Table 'smart_financial_intelligence.expense_idempotency_keys' doesn't exist");
+        err.code = 'ER_NO_SUCH_TABLE';
+        throw err;
+      }
+      return [{}];
+    },
+  });
+
+  try {
+    const res = await executeCreateExpense(1, 'user@test.com', {
+      amount: 100,
+      description: 'Zinger',
+      category_name: 'Food',
+      expense_date: TODAY,
+      transaction_type: 'expense',
+      idempotency_key: crypto.randomUUID(),
+    });
+
+    assert.equal(res.success, false);
+    assert.equal(res.message, 'Failed to record expense. Transaction failed.');
+    assert.equal(res.requiresClarification, false);
+    assert.equal(connLog.rollback, 1, 'the failed transaction is rolled back');
+    assert.equal(connLog.commit, 0, 'nothing is committed on failure');
+    assert.equal(connLog.release, 1, 'the connection is always returned to the pool');
+  } finally {
+    pool.getConnection = origGetConnection;
+    pool.query = origQuery;
+  }
+});
+
+test('repeated create_expense tool calls in one provider response write a single expense', async () => {
+  geminiHandler = gemini503;
+  const amount = 321;
+  fallbackHandler = (url, body) => {
+    const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+    if (hasToolResult) return fallbackText('Done! Added the expense.');
+    // A model that emits the same tool call twice in one turn.
+    const single = fallbackToolCall('create_expense', {
+      amount,
+      description: 'Zinger',
+      category_name: 'Food',
+      expense_date: TODAY,
+      transaction_type: 'expense',
+    });
+    single.data.choices[0].message.tool_calls.push({ ...single.data.choices[0].message.tool_calls[0] });
+    return single;
+  };
+
+  const res = await callGeminiChatWithTools(userDB, 'add zinger for 321', EMAIL_DB, [], crypto.randomUUID());
+
+  assert.equal(res.actionExecuted?.type, 'expense_created');
+  const [rows] = await pool.query('SELECT id FROM expenses WHERE user_id = ? AND amount = ?', [userDB, amount]);
+  assert.equal(rows.length, 1, 'duplicate tool calls in one response execute once');
+});
+
+test('re-sending the same client request id does not create a duplicate expense', async () => {
+  geminiHandler = gemini503;
+  fallbackHandler = (url, body) => {
+    const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+    if (hasToolResult) return fallbackText('Done! Added the expense.');
+    return fallbackToolCall('create_expense', {
+      amount: 654,
+      description: 'Zinger',
+      category_name: 'Food',
+      expense_date: TODAY,
+      transaction_type: 'expense',
+    });
+  };
+
+  const clientRequestId = crypto.randomUUID();
+  const first = await callGeminiChatWithTools(userDB, 'add zinger for 654', EMAIL_DB, [], clientRequestId);
+  const second = await callGeminiChatWithTools(userDB, 'add zinger for 654', EMAIL_DB, [], clientRequestId);
+
+  assert.equal(first.actionExecuted?.type, 'expense_created');
+  assert.equal(second.actionExecuted, null, 'the retry is a duplicate, not a new write');
+
+  const [rows] = await pool.query('SELECT id FROM expenses WHERE user_id = ? AND amount = ?', [userDB, 654]);
+  assert.equal(rows.length, 1, 'the same client request id can only create one expense');
+});
+
+test('a fallback-driven search_transactions call reaches the dispatcher and is packaged', async () => {
+  // TASK 4: every tool the model can call must route through the SAME
+  // provider-agnostic dispatcher. create_expense is the only tool with a DB
+  // write, so a read-only search proves the Groq tool call reaches dispatch
+  // rather than being special-cased.
+  geminiHandler = gemini503;
+  fallbackHandler = (url, body) => {
+    const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+    if (hasToolResult) return fallbackText('Here are your transactions.');
+    return fallbackToolCall('search_transactions', { search_query: 'anything' });
+  };
+
+  const res = await callGeminiChatWithTools(userDB, 'show my food expenses', EMAIL_DB, [], crypto.randomUUID());
+
+  assert.equal(res.actionExecuted?.type, 'transaction_search', 'the search tool result is packaged for the frontend');
+  assert.equal(fallbackCalls.length, 2, 'turn 1 (tool call) + turn 2 (summary)');
+  // The tool result was echoed back to the model on the second turn.
+  const turn2 = fallbackCalls[1].body.messages;
+  assert.ok(turn2.some((m) => m.role === 'tool'), 'the tool result is sent back for the follow-up turn');
 });

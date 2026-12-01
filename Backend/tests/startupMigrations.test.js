@@ -106,6 +106,35 @@ test('1b. the file documents why the backfill was removed (regression-note for f
   assert.match(SOURCE, /createSignupCategories/);
 });
 
+test('1c. startup migrations create the create_expense idempotency table (migration 010)', async () => {
+  // Regression: migration 011 was wired into runStartupMigrations but 010 was
+  // not. On every database where 010 had never been run by hand the
+  // expense_idempotency_keys table was absent, and because the idempotency
+  // claim is the FIRST write of executeCreateExpense, EVERY AI create_expense
+  // threw ER_NO_SUCH_TABLE and surfaced as the generic
+  // "Failed to record expense. Transaction failed." (Gemini and the fallback
+  // provider alike — provider-independent).
+  assert.ok(
+    SOURCE.includes("applyMigrationFile('010_create_expense_idempotency_keys.sql')"),
+    'runStartupMigrations must apply migration 010'
+  );
+
+  // The canonical migration must still be the idempotent, safe-to-rerun form.
+  const sql = fs.readFileSync(
+    path.join(__dirname, '..', 'migrations', '010_create_expense_idempotency_keys.sql'),
+    'utf8'
+  );
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS expense_idempotency_keys/);
+
+  // Behaviourally: after the startup path runs, the table exists.
+  await runStartupMigrations();
+  const [rows] = await pool.query(
+    `SELECT TABLE_NAME FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'expense_idempotency_keys'`
+  );
+  assert.equal(rows.length, 1, 'expense_idempotency_keys exists after startup migrations');
+});
+
 // ── 2. Behaviour against the real database ──────────────────────────────────
 
 test('2. runStartupMigrations does not resurrect a deliberately deleted canonical category', async () => {

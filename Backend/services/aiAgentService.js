@@ -435,7 +435,10 @@ async function executeCreateExpense(userId, userEmail, args, originalQuery = '')
         console.error('[AI Tool] Rollback failed:', rollbackErr.message);
       }
     }
-    console.error('[AI Tool] executeCreateExpense transaction failed:', err.message);
+    // Log the driver error CODE too: a generic "Transaction failed." reply is
+    // all the user should see, but an operator needs to tell ER_NO_SUCH_TABLE
+    // (missing/mis-applied migration) from a constraint or connection failure.
+    console.error('[AI Tool] executeCreateExpense transaction failed:', err.code || 'UNKNOWN', err.message);
     return {
       success: false,
       message: 'Failed to record expense. Transaction failed.',

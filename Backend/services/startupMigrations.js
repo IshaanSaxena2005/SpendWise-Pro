@@ -443,6 +443,15 @@ async function runStartupMigrations() {
   //     ON DELETE CASCADE so consuming/deleting rows can never be blocked by a
   //     token reference, and token rows are auto-removed with their expense.
   await applyMigrationFile('011_create_transaction_delete_tokens.sql');
+  // 11. AI-agent create_expense idempotency table (migration 010).
+  //     Regression: 011 was wired in but 010 was not, so on every database
+  //     where it had never been run by hand the table was absent. The
+  //     idempotency claim is the FIRST write of executeCreateExpense, so it
+  //     threw ER_NO_SUCH_TABLE on every attempt and surfaced to the user as the
+  //     generic "Failed to record expense. Transaction failed." — AI expense
+  //     creation (Gemini and the fallback provider alike) could not work at all.
+  //     Idempotent CREATE TABLE IF NOT EXISTS; no data is touched.
+  await applyMigrationFile('010_create_expense_idempotency_keys.sql');
 }
 
 module.exports = {
