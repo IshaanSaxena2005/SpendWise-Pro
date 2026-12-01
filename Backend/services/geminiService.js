@@ -1,4 +1,5 @@
 const axios = require('axios');
+const fallbackProvider = require('./fallbackProvider');
 
 // ── Tunables (all overridable via environment WITHOUT changing defaults) ─────
 // Per-attempt HTTP timeout. 8000ms matches the previous hardcoded value.
@@ -264,11 +265,11 @@ function cacheSet(key, value) {
 }
 
 /**
- * Call Gemini generateContent.
- * Never throws for missing key / API failures — returns { ok: false, reason, ... }.
- * Does not validate API key format; only real Google responses decide validity.
+ * Gemini-only generateContent: the four-model ladder, retry rules, global
+ * deadline and circuit breaker. Returns a unified result and never throws.
+ * Callers should use `generateContent` below, which adds provider fallback.
  */
-async function generateContent({
+async function generateContentGemini({
   prompt,
   contents = null,
   tools = null,
@@ -564,6 +565,90 @@ async function generateContent({
   };
 }
 
+/**
+ * Call the AI provider chain: Gemini (primary) then the configured alternative.
+ *
+ * Gemini is always tried first. If it fails — 503 UNAVAILABLE, 429 quota, a
+ * transient timeout, an exhausted ladder, or an open circuit breaker — the
+ * alternative provider (see fallbackProvider.js) is consulted and its reply is
+ * mapped back into the same unified contract, so tool calling (create_expense,
+ * search/edit/delete, recurring) keeps working unchanged.
+ *
+ * Never throws and never fabricates data: if every provider fails it returns
+ * { ok: false, reason, ... } and the caller degrades gracefully. Retries only
+ * ever re-issue the MODEL call — tool execution happens once, in the caller.
+ */
+async function generateContent(params) {
+  const geminiResult = await generateContentGemini(params);
+  if (geminiResult.ok) return geminiResult;
+
+  if (!fallbackProvider.hasFallbackProvider()) {
+    return geminiResult;
+  }
+
+  const fallbackResult = await fallbackProvider.callFallbackProvider({
+    contents: params.contents,
+    prompt: params.prompt,
+    tools: params.tools,
+    temperature: params.temperature,
+    maxOutputTokens: params.maxOutputTokens,
+    responseMimeType: params.responseMimeType,
+  });
+
+  if (fallbackResult.ok) {
+    console.log('[Gemini] recovered via alternative provider:', {
+      context: 'generateContent',
+      geminiReason: geminiResult.reason || null,
+      geminiHttpStatus: geminiResult.httpStatus || null,
+      provider: fallbackResult.provider,
+      model: fallbackResult.model,
+      durationMs: fallbackResult.durationMs,
+    });
+    return {
+      ok: true,
+      reason: null,
+      text: fallbackResult.text,
+      json: fallbackResult.text ? extractJsonObject(fallbackResult.text) : null,
+      parts: fallbackResult.parts,
+      functionCalls: fallbackResult.functionCalls,
+      durationMs: fallbackResult.durationMs,
+      cached: false,
+      model: fallbackResult.model,
+      usageMetadata: fallbackResult.usageMetadata,
+      provider: 'fallback',
+      breakerState: circuitBreakerState(),
+      // Primary-provider diagnostics are preserved for logs, never user text.
+      geminiFailure: {
+        reason: geminiResult.reason || null,
+        httpStatus: geminiResult.httpStatus || null,
+        googleStatus: geminiResult.googleStatus || null,
+      },
+    };
+  }
+
+  // Every provider failed — surface a clear unavailability result. The Gemini
+  // reason is kept as the primary diagnose signal; the alternative provider's
+  // failure is attached separately rather than overwriting it.
+  console.warn('[Gemini] all providers failed:', {
+    context: 'generateContent',
+    geminiReason: geminiResult.reason || null,
+    geminiHttpStatus: geminiResult.httpStatus || null,
+    fallbackReason: fallbackResult.reason || null,
+    fallbackHttpStatus: fallbackResult.httpStatus || null,
+    fallbackProvider: fallbackResult.provider,
+  });
+  return {
+    ...geminiResult,
+    fallbackAttempted: true,
+    fallbackFailure: {
+      reason: fallbackResult.reason || null,
+      httpStatus: fallbackResult.httpStatus || null,
+      provider: fallbackResult.provider || null,
+      model: fallbackResult.model || null,
+    },
+  };
+}
+
 async function getEmbedding(text) {
   const started = Date.now();
   const apiKey = getApiKey();
@@ -696,4 +781,7 @@ module.exports = {
   circuitBreakerState,
   GENERATE_MODEL,
   EMBEDDING_MODEL,
+  // Alternative (fallback) provider introspection — see fallbackProvider.js.
+  hasFallbackProvider: fallbackProvider.hasFallbackProvider,
+  resetFallbackCircuitBreaker: fallbackProvider.resetFallbackCircuitBreaker,
 };

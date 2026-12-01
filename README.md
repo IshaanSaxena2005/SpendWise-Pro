@@ -279,6 +279,20 @@ CLOUDINARY_API_SECRET=
 
 GEMINI_API_KEY=
 
+# Alternative AI provider (optional). Keep Gemini as the primary provider;
+# this OpenAI-compatible provider is only used when Gemini fails with
+# 503 UNAVAILABLE, 429 quota, a transient timeout, or an open circuit breaker.
+# Leave AI_FALLBACK_PROVIDER empty to disable the fallback entirely.
+AI_FALLBACK_PROVIDER=          # groq | openai  (or any OpenAI-compatible endpoint)
+AI_FALLBACK_API_KEY=           # provider credential (required to enable)
+AI_FALLBACK_BASE_URL=          # optional; defaults per provider (e.g. https://api.groq.com/openai/v1)
+AI_FALLBACK_MODEL=             # optional; defaults per provider (e.g. llama-3.3-70b-versatile)
+# Optional tuning (defaults shown):
+AI_FALLBACK_TIMEOUT_MS=6000
+AI_FALLBACK_BUDGET_MS=12000
+AI_FALLBACK_MAX_ATTEMPTS=2
+AI_FALLBACK_BREAKER_COOLDOWN_MS=30000
+
 BREVO_API_KEY=
 BREVO_SENDER_EMAIL=
 
