@@ -66,6 +66,21 @@ function detectChatLanguage(text) {
   return 'en';
 }
 
+// Language-aware "I need more detail" prompt for an expense report that is
+// missing something required. Used when a tool result requires clarification
+// and when the model answers the tool turn with prose instead of acting.
+function expenseClarificationPrompt(query) {
+  const lang = detectChatLanguage(query);
+  if (lang === 'hinglish') return 'Thoda aur detail chahiye — kitna amount, kis cheez ka, aur kis date ka?';
+  if (lang === 'hi') return 'थोड़ी और जानकारी चाहिए — कितनी रकम, किस चीज़ का, और किस तारीख़ का?';
+  return 'I need a bit more detail — what amount, for what, and on which date?';
+}
+
+// A tool-turn prose reply that sounds like a completed write. When no function
+// call was made nothing was written, so such a reply must never reach the user.
+const PROSE_WRITE_CLAIM_RE =
+  /\b(?:done|added|created|recorded|logged|saved|stored|successfully)\b|add\s+kar\s+diya|jod\s+diya|likh\s+diya|ho\s+gaya|save\s+kar\s+liya|जोड़\s+दिया|लिख\s+दिया|हो\s+गया/i;
+
 function answerCategoryQuestion(userId, query) {
   const item = extractCategoryItem(query);
   if (!item) return null; // couldn't parse the item — let Gemini reason about it
@@ -1472,24 +1487,61 @@ function getAgentModule() {
 }
 
 /**
- * Intent pre-screening: returns true when the user's message looks like an
- * expense/income report with a numeric amount.  Deliberately narrow so we
- * don't accidentally intercept analytical questions like
- * "how much did I spend?" or "is my 5000 budget realistic?" or
- * "kharcha 10000 tak kaise kam karein?".
+ * Intent pre-screening: returns true when the user's message is a report of a
+ * NEW transaction (expense or income) that should be recorded.
  *
- * Requires BOTH a spending-action verb (past-tense, action-taking) AND a
- * standalone number. Excludes common question/analysis indicators.
+ * Deliberately narrow so analytical questions ("how much did I spend?",
+ * "is my 5000 budget realistic?", "kharcha 10000 tak kaise kam karein?") and
+ * non-transaction requests ("add to my savings goal") stay on the general /
+ * rule-engine path.
+ *
+ * A clause qualifies when it carries a creation verb (add, create, record,
+ * enter, log, or one of the past-tense spending verbs) AND either a number
+ * ("100", "100rs", "₹1,00,000") or an explicit transaction object ("expense",
+ * "kharcha", "entry", "transaction"...). The verb, amount and object must sit
+ * in the SAME clause, and analysis/question wording always vetoes the match.
  */
-// Positive signal: past-tense spending/action verbs
-const EXPENSE_ACTION_RE = /\b(spent|spend|khaya|kharcha\s+hua|kharchi|bharwaya|mila|diya|kharida|bought|paid|liya|le\s*liya|add\s+(an?\s+)?expense|record\s+(an?\s+)?expense|expense\s+(add|record)|maine\s+\d|bhai\s+kal|aaj\s+maine|kal\s+maine|parso\s+maine)\b/i;
+// Creation verbs: natural creation verbs + the past-tense Hinglish/English
+// spending verbs already in use. A bare "add" only counts alongside an amount
+// or a transaction object (see clauseReportsExpense).
+const EXPENSE_CREATION_VERB_RE =
+  /\b(?:add|create|record|enter|log|spent|spend|khaya|kharcha\s+hua|kharchi|bharwaya|mila|diya|kharida|bought|paid|liya|le\s*liya)\b/i;
+// First-person / time-anchored Hinglish report openers ("maine ...", "bhai kal ...").
+const EXPENSE_REPORT_CONTEXT_RE =
+  /\b(?:maine|main\s+ne|humne|hum\s+ne|mene|bhai\s+kal|aaj\s+maine|kal\s+maine|parso\s+maine)\b/i;
+// Objects that mean "a transaction record".
+const EXPENSE_OBJECT_RE =
+  /\b(?:expense|expenses|expenditure|transaction|transactions|kharcha|kharch|kharchi|entry|entries|payment|payments|purchase|purchases|income|earning|earnings)\b/i;
+// Non-transaction objects a creation verb may act on instead — savings goals,
+// budgets, investments, and bare money-holding destinations ("my account",
+// "my balance", "my wallet"). These veto the match so neither "add to my
+// savings goal" nor "add 500 to my account" creates an expense.
+const NON_EXPENSE_OBJECT_RE =
+  /\b(?:savings?|goal|goals|budget|budgets|sip|investment|investments|target|targets|portfolio|net\s+worth|emergency\s+fund|mutual\s+fund|account|accounts|balance|balances|wallet|wallets)\b/i;
 // Negative signal: analysis/question words that override the positive match
 const EXPENSE_ANALYSIS_EXCLUSION_RE = /\b(kaise|how|kitna|kitne|analyze|analyse|save|bacha|bachat|reduce|kam\s+kar|monthly|mahine|pichle|last\s+month|this\s+month|budget|forecast|predict|where|kahan|kya|what|why|kyun|tell\s+me|batao|check|review|compare)\b/i;
 
+function clauseReportsExpense(clause) {
+  if (!clause) return false;
+  const hasVerb =
+    EXPENSE_CREATION_VERB_RE.test(clause) || EXPENSE_REPORT_CONTEXT_RE.test(clause);
+  if (!hasVerb) return false;
+  // A creation verb pointed at a savings goal / budget / SIP is not an expense.
+  if (NON_EXPENSE_OBJECT_RE.test(clause)) return false;
+  // A digit anywhere in the clause is an amount — "100", "100rs", "₹1,00,000".
+  if (/\d/.test(clause)) return true;
+  // Digit-less: require an explicit transaction object in the same clause.
+  return EXPENSE_OBJECT_RE.test(clause);
+}
+
 function isExpenseCreationIntent(query) {
-  if (!EXPENSE_ACTION_RE.test(query)) return false;
+  if (!query || typeof query !== 'string') return false;
+  // Analysis / question phrasing always wins.
   if (EXPENSE_ANALYSIS_EXCLUSION_RE.test(query)) return false;
-  return /\b\d+\b/.test(query);
+  // Evaluate clause-by-clause on real statement boundaries so a verb cannot
+  // pair with an amount from an unrelated sentence. A comma is NOT a boundary:
+  // "add zinger, food topic, for 100rs today" is a single creation request.
+  return query.split(/[.?!;\n]+/).some(clauseReportsExpense);
 }
 
 // Positive signals for searching or analyzing past transactions
@@ -1681,9 +1733,22 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
     return null; // Let caller fall through to normal Gemini text path
   }
 
-  // No function call → return null so caller falls through to standard text chat
+  // No function call → the model answered in prose instead of acting. On the
+  // expense-creation path that prose is normally a genuine clarification
+  // question ("how much did you spend?"), so it is surfaced as-is. Because no
+  // tool ran, a prose reply that sounds like a completed write is replaced with
+  // a neutral clarification — the user is never told an expense exists when the
+  // database was not touched. Search/mutation keep falling through to the
+  // context-backed text path exactly as before (return null).
   if (!turn1Result.functionCalls || turn1Result.functionCalls.length === 0) {
-    return null;
+    if (!isExpenseCreationIntent(userQuery)) return null;
+    const prose = extractChatAnswer(turn1Result.json, turn1Result.text);
+    if (!prose) return null; // nothing usable → fall through to the text path
+    return {
+      response: PROSE_WRITE_CLAIM_RE.test(prose) ? expenseClarificationPrompt(userQuery) : prose,
+      actionExecuted: null,
+      requiresDataRefresh: false,
+    };
   }
 
   // ── Function call received ─────────────────────────────────────────────────
@@ -1828,17 +1893,26 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
     };
   }
 
-  // If Gemini didn't produce a good confirmation for create_expense, generate one locally
-  if (!confirmationText) {
+  // ── create_expense packaging ───────────────────────────────────────────────
+  // The model's text is only trusted once the write actually succeeded: on any
+  // failure — including a genuine clarification request — the reply is built
+  // from the tool result, so the model can never claim an expense that was not
+  // written, and a clarification prompt still reaches the user.
+  if (!toolResult.success) {
     const lang = detectChatLanguage(userQuery);
-    if (!toolResult.success) {
+    if (toolResult.requiresClarification) {
+      confirmationText = toolResult.message || expenseClarificationPrompt(userQuery);
+    } else {
       confirmationText =
         lang === 'hinglish'
           ? `Sorry, expense add nahi ho saka: ${toolResult.message}`
           : lang === 'hi'
           ? `माफ़ करें, expense जोड़ने में समस्या आई: ${toolResult.message}`
           : `Sorry, I couldn't add the expense: ${toolResult.message}`;
-    } else if (toolResult.isDuplicate) {
+    }
+  } else if (!confirmationText) {
+    const lang = detectChatLanguage(userQuery);
+    if (toolResult.isDuplicate) {
       confirmationText =
         lang === 'hinglish'
           ? `Yeh expense already record ho chuka hai (₹${toolResult.expense?.amount} – ${toolResult.expense?.description}).`

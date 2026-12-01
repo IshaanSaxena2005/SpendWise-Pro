@@ -514,6 +514,7 @@ async function generateContent({
           httpStatus: classified.httpStatus,
           googleStatus: classified.googleStatus,
           googleMessage: classified.googleMessage,
+          deadlineExceeded: false,
           text: null,
           json: null,
           functionCalls: null,
@@ -528,22 +529,16 @@ async function generateContent({
   }
 
   const totalLadderDurationMs = Date.now() - started;
-  if (deadlineExceeded && (!lastFailure || lastFailure.reason !== 'DEADLINE_EXCEEDED')) {
-    lastFailure = {
-      reason: 'DEADLINE_EXCEEDED',
-      httpStatus: null,
-      googleStatus: null,
-      googleMessage: `Global ladder deadline of ${ladderDeadlineMs()}ms exceeded`,
-      model: lastFailure?.model || null,
-    };
-  }
 
-  // A COMPLETE ladder failure (all models failed / deadline hit) opens the
-  // breaker so subsequent requests fail fast during the cooldown.
+  // Deadline exhaustion is reported as a SEPARATE diagnostic field — it never
+  // overwrites the original provider failure reason (e.g. a 503 UNAVAILABLE),
+  // so callers can still tell WHY the provider failed, not only that the
+  // ladder ran out of time.
   circuitBreakerOnLadderFailure();
   console.warn('[Gemini] model ladder exhausted:', {
     context: 'generateContent',
     reason: lastFailure?.reason || 'API_FAILURE',
+    deadlineExceeded,
     model: lastFailure?.model || null,
     totalLadderDurationMs,
     ladderDeadlineMs: ladderDeadlineMs(),
@@ -554,10 +549,11 @@ async function generateContent({
 
   return {
     ok: false,
-    reason: lastFailure?.reason || 'API_FAILURE',
+    reason: lastFailure?.reason || (deadlineExceeded ? 'DEADLINE_EXCEEDED' : 'API_FAILURE'),
     httpStatus: lastFailure?.httpStatus || null,
     googleStatus: lastFailure?.googleStatus || null,
     googleMessage: lastFailure?.googleMessage || null,
+    deadlineExceeded,
     text: null,
     json: null,
     functionCalls: null,

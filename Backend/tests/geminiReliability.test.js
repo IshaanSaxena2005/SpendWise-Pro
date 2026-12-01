@@ -159,7 +159,11 @@ test('the global deadline bounds the complete ladder (no 60s+ worst case)', asyn
   const elapsedMs = Date.now() - startedAt;
 
   assert.equal(res.ok, false);
-  assert.equal(res.reason, 'DEADLINE_EXCEEDED');
+  // The original provider failure (a per-attempt TIMEOUT) is preserved as the
+  // reason; the ladder deadline is reported as a separate diagnostic field
+  // instead of clobbering it.
+  assert.equal(res.reason, 'TIMEOUT');
+  assert.equal(res.deadlineExceeded, true);
   // Generous ceiling: deadline (600ms) + one in-flight attempt tail (<400ms).
   assert.ok(
     elapsedMs < 2500,
