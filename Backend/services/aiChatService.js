@@ -1638,6 +1638,13 @@ const TRANSACTION_DELETE_RE = new RegExp(
     `|${MUTATION_OBJECT_RE}[^.?]*\\b(?:delete|remove|cancel|mitao|hatao|hata\\s+do)\\b)`,
   'i'
 );
+// A merchant/description is a valid delete target even when it is not one of
+// the built-in examples above (e.g. "remove KFC"). Keep this fallback narrow:
+// it only accepts a named word after a direct delete verb.
+const GENERIC_DELETE_TARGET_RE =
+  /\b(?:delete|remove|cancel)\s+(?:(?:my|the|this|that)\s+)?(?!money\b|cash\b|funds?\b|balance\b|account\b|wallet\b|portfolio\b)[a-z][a-z0-9'-]*\b/i;
+const NON_TRANSACTION_DESTINATION_RE =
+  /\b(?:from|out\s+of)\s+(?:(?:my|the)\s+)?(?:account|balance|wallet|portfolio)\b/i;
 
 // Recurring management: a recurring noun AND a management verb in the same
 // clause (either order). The noun alone is only a topic mention — "What is a
@@ -1656,7 +1663,13 @@ function isTransactionMutationIntent(query) {
   if (!query || typeof query !== 'string') return false;
   // A conceptual question opener can never be a mutation command.
   if (MUTATION_QUESTION_OPENER_RE.test(query)) return false;
-  return TRANSACTION_EDIT_RE.test(query) || TRANSACTION_DELETE_RE.test(query) || RECURRING_MANAGE_RE.test(query);
+  if (NON_TRANSACTION_DESTINATION_RE.test(query)) return false;
+  return (
+    TRANSACTION_EDIT_RE.test(query) ||
+    TRANSACTION_DELETE_RE.test(query) ||
+    GENERIC_DELETE_TARGET_RE.test(query) ||
+    RECURRING_MANAGE_RE.test(query)
+  );
 }
 
 /**
@@ -1675,7 +1688,6 @@ async function callGeminiChatWithTools(userId, userQuery, userEmail, conversatio
     executeSearchAndAnalysis,
     executeEditTransaction,
     prepareDeleteTransaction,
-    executeConfirmDelete,
     searchRecurringTransactions,
     executeEditRecurringTransaction,
     executeToggleRecurringTransaction,
@@ -1689,7 +1701,7 @@ async function callGeminiChatWithTools(userId, userQuery, userEmail, conversatio
     if (cats && cats.length > 0) {
       userCategories = cats.map((c) => c.name).join(', ');
     }
-  } catch (_) {
+  } catch {
     // non-fatal
   }
 
@@ -2053,7 +2065,10 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
   }
 
   // ── Agent path: transaction edit, delete, and recurring management ─────────
-  if (isTransactionMutationIntent(safeQuery) && hasGeminiApiKey()) {
+  if (isTransactionMutationIntent(safeQuery)) {
+    if (!hasGeminiApiKey()) {
+      return mutationNotExecutedReply(safeQuery);
+    }
     try {
       const agentResult = await callGeminiChatWithTools(
         userId,

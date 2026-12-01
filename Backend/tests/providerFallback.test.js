@@ -796,6 +796,42 @@ test('a Groq delete call asks for confirmation and never claims the row was remo
   assert.equal(gone.length, 0, 'confirming removes the row');
 });
 
+test('KFC delete phrasings route through confirmation instead of general chat', async () => {
+  geminiHandler = gemini503;
+  const phrases = [
+    'remove kfc transanantion today',
+    'remove kfc',
+  ];
+
+  for (const [index, query] of phrases.entries()) {
+    const note = `KFCDeleteRoute${index}`;
+    const targetId = await insertFoodExpense(300, note);
+
+    fallbackHandler = (url, body) => {
+      const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+      if (hasToolResult) return fallbackText("I've removed the KFC transaction.");
+      return fallbackToolCall('delete_transaction', { search_description: note });
+    };
+
+    const res = await handleAIChat(userDB, query, [], EMAIL_DB, crypto.randomUUID());
+
+    assert.equal(res.actionExecuted?.type, 'delete_confirmation_required', `${query} must request explicit confirmation`);
+    assert.ok(res.actionExecuted.data.confirm_token, 'confirmation token is returned');
+    assert.ok(!/removed|deleted/i.test(res.response), 'the model success prose is never surfaced');
+    assert.equal(res.requiresDataRefresh, false);
+
+    const [still] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+    assert.equal(still.length, 1, 'the transaction remains until explicit confirmation');
+
+    const deletion = await executeConfirmDelete(userDB, EMAIL_DB, {
+      confirm_token: res.actionExecuted.data.confirm_token,
+    });
+    assert.equal(deletion.success, true);
+    const [gone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+    assert.equal(gone.length, 0, 'confirmation removes the intended transaction');
+  }
+});
+
 test('a mutation-intent query with no tool call is reported as not done', async () => {
   geminiHandler = gemini503;
   // The provider answers a WRITE request with prose and NO tool call.
@@ -806,4 +842,15 @@ test('a mutation-intent query with no tool call is reported as not done', async 
   assert.equal(typeof res, 'string');
   assert.match(res, /haven't made that change/i, 'an unexecuted mutation is reported as not done');
   assert.ok(!/has been updated|updated your/i.test(res), 'the tool-less model prose must never be surfaced');
+});
+
+test('a recognized delete request does not fall through when Gemini is unavailable', async () => {
+  setEnv('GEMINI_API_KEY', '');
+
+  const res = await handleAIChat(userDB, 'remove kfc', [], EMAIL_DB, crypto.randomUUID());
+
+  assert.equal(typeof res, 'string');
+  assert.match(res, /haven't made that change/i);
+  assert.equal(geminiCalls.length, 0, 'no general model request is made');
+  assert.equal(fallbackCalls.length, 0, 'no provider request is made without Gemini configuration');
 });
