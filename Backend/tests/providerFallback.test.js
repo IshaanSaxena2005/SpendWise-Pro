@@ -681,11 +681,11 @@ test('a fallback-driven search_transactions call reaches the dispatcher and is p
 // deletion. The reply must come from the tool result alone.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const insertFoodExpense = async (amount, note) => {
+const insertFoodExpense = async (amount, note, date = TODAY) => {
   const [ins] = await pool.query(
     `INSERT INTO expenses (user_id, category_id, amount, expense_date, note, is_recurring, recurring_transaction_id, transaction_type)
      VALUES (?, (SELECT id FROM categories WHERE user_id = ? AND name = 'Food' LIMIT 1), ?, ?, ?, false, NULL, 'expense')`,
-    [userDB, userDB, amount, TODAY, note]
+    [userDB, userDB, amount, date, note]
   );
   return ins.insertId;
 };
@@ -853,4 +853,148 @@ test('a recognized delete request does not fall through when Gemini is unavailab
   assert.match(res, /haven't made that change/i);
   assert.equal(geminiCalls.length, 0, 'no general model request is made');
   assert.equal(fallbackCalls.length, 0, 'no provider request is made without Gemini configuration');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Multi-match edit clarification (the production "5 matches, then 'today'/'yes'"
+// bug). A clarifying follow-up must re-enter the edit tool path and the update
+// may only be reported once the database row actually changed. The tool-less
+// general model must never narrate an edit it did not perform.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// A provider stub that answers the tool path with a tool call and the general
+// (tool-less) path with a success-sounding prose answer — modelling the model
+// that claims a write it never made.
+const multiMatchStub = (toolArgs, prose) => (url, body) => {
+  const isToolPath = Array.isArray(body.tools) && body.tools.length > 0;
+  if (!isToolPath) {
+    return fallbackText(JSON.stringify({ answer: prose, confidence: 92, category: 'finance' }));
+  }
+  const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
+  if (hasToolResult) return fallbackText(JSON.stringify({ answer: 'ok', confidence: 90, category: 'finance' }));
+  return fallbackToolCall('edit_transaction', toolArgs);
+};
+
+test('a multi-match edit asks which transaction and writes nothing yet', async () => {
+  geminiHandler = gemini503;
+  const note = 'MultiMatchEditTarget';
+  const targetId = await insertFoodExpense(100, note); // today → the row "today" should select
+  for (const d of ['2026-01-05', '2026-02-11', '2026-03-20', '2026-04-02']) {
+    await insertFoodExpense(100, note, d);
+  }
+
+  fallbackHandler = multiMatchStub({ search_description: note, new_amount: 120 }, "Done! I've updated the transaction to ₹120.");
+
+  const first = await handleAIChat(userDB, `update the ${note} transaction to 120`, [], EMAIL_DB, crypto.randomUUID());
+
+  assert.equal(first.actionExecuted?.type, 'transaction_ambiguous', 'a multi-match edit must ask for clarification');
+  assert.ok(!/updated to|has been updated/i.test(first.response), 'no success claim while the target is ambiguous');
+
+  const [still] = await pool.query('SELECT amount FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(Number(still[0].amount), 100, 'nothing is written before the user disambiguates');
+});
+
+test('a clarifying follow-up re-enters the edit flow and only reports success after the row changes', async () => {
+  geminiHandler = gemini503;
+  const note = 'MultiMatchFollowTarget';
+  const targetId = await insertFoodExpense(100, note); // today
+  for (const d of ['2026-01-05', '2026-02-11', '2026-03-20', '2026-04-02']) {
+    await insertFoodExpense(100, note, d);
+  }
+
+  fallbackHandler = multiMatchStub({ search_description: note, new_amount: 120 }, "Done! I've updated the transaction to ₹120.");
+
+  const first = await handleAIChat(userDB, `update the ${note} transaction to 120`, [], EMAIL_DB, crypto.randomUUID());
+  assert.equal(first.actionExecuted?.type, 'transaction_ambiguous');
+
+  // The user answers the clarification with a date, exactly as the assistant asked.
+  const history = [
+    { role: 'user', content: `update the ${note} transaction to 120` },
+    { role: 'ai', content: first.response },
+  ];
+  // Turn 1 of the follow-up supplies the date, narrowing to the single row.
+  fallbackHandler = multiMatchStub({ search_description: note, new_amount: 120, search_expense_date: TODAY }, "Done! I've updated the transaction to ₹120.");
+
+  const second = await handleAIChat(userDB, 'today', history, EMAIL_DB, crypto.randomUUID());
+
+  const [row] = await pool.query('SELECT amount FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  const claimsSuccess = /updated|ho gaya|done/i.test(String(second?.response ?? second));
+
+  if (claimsSuccess) {
+    assert.equal(Number(row[0].amount), 120, 'a success claim is only allowed when the database row actually changed');
+  }
+  assert.equal(Number(row[0].amount), 120, 'the clarifying follow-up must actually apply the edit');
+  assert.equal(second?.actionExecuted?.type, 'transaction_updated');
+  assert.equal(second?.requiresDataRefresh, true, 'the frontend must refresh after a confirmed edit');
+});
+
+test('a clarifying follow-up that stays ambiguous never claims success', async () => {
+  geminiHandler = gemini503;
+  const note = 'MultiMatchStillTarget';
+  const targetId = await insertFoodExpense(100, note);
+  for (const d of ['2026-01-05', '2026-02-11', '2026-03-20', '2026-04-02']) {
+    await insertFoodExpense(100, note, d);
+  }
+
+  fallbackHandler = multiMatchStub({ search_description: note, new_amount: 120 }, "Done! I've updated the transaction to ₹120.");
+
+  const first = await handleAIChat(userDB, `update the ${note} transaction to 120`, [], EMAIL_DB, crypto.randomUUID());
+  assert.equal(first.actionExecuted?.type, 'transaction_ambiguous');
+
+  const history = [
+    { role: 'user', content: `update the ${note} transaction to 120` },
+    { role: 'ai', content: first.response },
+  ];
+  // The follow-up does not narrow the search → still ambiguous, still not written.
+  const second = await handleAIChat(userDB, 'yes', history, EMAIL_DB, crypto.randomUUID());
+
+  assert.ok(!/updated to|has been updated|done/i.test(String(second?.response ?? second)), 'no success claim while still ambiguous');
+  const [row] = await pool.query('SELECT amount FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(Number(row[0].amount), 100, 'the row is untouched when the target stays ambiguous');
+});
+
+test('a clarifying follow-up with no tool call is reported as not done, never as success', async () => {
+  geminiHandler = gemini503;
+  const note = 'MultiMatchNoToolTarget';
+  const targetId = await insertFoodExpense(100, note);
+
+  fallbackHandler = (url, body) => {
+    const isToolPath = Array.isArray(body.tools) && body.tools.length > 0;
+    if (!isToolPath) {
+      return fallbackText(JSON.stringify({ answer: "Done! I've updated it to ₹120.", confidence: 92, category: 'finance' }));
+    }
+    // Tool path, but the model answers with prose and never calls the tool.
+    return fallbackText(JSON.stringify({ answer: 'Which one should I update?', confidence: 80, category: 'finance' }));
+  };
+
+  const history = [
+    { role: 'user', content: `update the ${note} transaction to 120` },
+    { role: 'ai', content: 'Found 5 matching transactions. Please specify which one (e.g. by transaction ID, date, or exact amount).' },
+  ];
+  const res = await handleAIChat(userDB, 'yes', history, EMAIL_DB, crypto.randomUUID());
+
+  assert.equal(typeof res, 'string');
+  assert.match(res, /haven't made that change/i, 'an unexecuted follow-up edit is reported as not done');
+  assert.ok(!/updated|done/i.test(res), 'the tool-less model prose must never be surfaced');
+  const [row] = await pool.query('SELECT amount FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(Number(row[0].amount), 100, 'no write happens when no tool call is made');
+});
+
+test('a general question after a clarification is not hijacked into the edit flow', async () => {
+  geminiHandler = gemini503;
+  // The tool path would produce an object; the general path produces a string.
+  fallbackHandler = (url, body) => {
+    const isToolPath = Array.isArray(body.tools) && body.tools.length > 0;
+    if (isToolPath) return fallbackToolCall('edit_transaction', { relative_descriptor: 'last', new_amount: 5 });
+    return fallbackText(JSON.stringify({ answer: 'A SIP is a systematic investment plan.', confidence: 90, category: 'general' }));
+  };
+
+  const clarificationHistory = [
+    { role: 'user', content: 'update the zinger transaction to 120' },
+    { role: 'ai', content: 'Found 5 matching transactions. Please specify which one (e.g. by transaction ID, date, or exact amount).' },
+  ];
+
+  const res = await handleAIChat(userDB, 'what is a SIP?', clarificationHistory, EMAIL_DB, crypto.randomUUID());
+  assert.equal(typeof res, 'string', 'a question keeps the general (tool-less) path');
+  assert.match(res, /systematic investment plan/i);
 });

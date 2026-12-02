@@ -1672,6 +1672,44 @@ function isTransactionMutationIntent(query) {
   );
 }
 
+// A multi-match edit asks the user to disambiguate ("Found 5 matching
+// transactions. Please specify which one…"). The user's next short reply
+// ("today", "yes", "the Zinger one") carries no verb of its own, so it matches
+// none of the intent regexes. Without this continuation check it would be
+// handed to the tool-less general model, which narrates an update it never
+// performed — the edit is never dispatched and the database is untouched.
+const MUTATION_CLARIFICATION_RE =
+  /found\s+\d+\s+matching transactions|specify which one|haven't made that change|complete nahi kiya|पूरा नहीं किया/i;
+
+// Casual openers keep going to the general model even mid-clarification, so a
+// stray "hello" is answered normally instead of being forced into the tool path.
+const MUTATION_FOLLOW_UP_CHITCHAT_RE =
+  /^\s*(?:hi|hello|hey|thanks|thank you|thankyou|shukriya|dhanyavaad|namaste|bye|good\s+(?:morning|afternoon|evening|night))\b/i;
+
+const MUTATION_FOLLOW_UP_MAX_LENGTH = 60;
+
+// True when the assistant's most recent turn was a mutation clarification, i.e.
+// an edit (or delete) is still awaiting the user's disambiguation.
+function isPendingMutationClarification(conversationHistory) {
+  if (!Array.isArray(conversationHistory) || conversationHistory.length === 0) return false;
+  const last = conversationHistory[conversationHistory.length - 1];
+  if (!last || typeof last.content !== 'string') return false;
+  const isAssistant = last.role === 'ai' || last.role === 'assistant' || last.role === 'model';
+  return isAssistant && MUTATION_CLARIFICATION_RE.test(last.content);
+}
+
+// A short, non-question, non-chitchat reply that continues a pending mutation
+// clarification. Such turns must re-enter the mutation tool path so the tool
+// actually runs; the outcome (updated / still ambiguous / not found) is then
+// reported from the tool result, never from model prose.
+function isMutationFollowUp(query, conversationHistory) {
+  if (!query || typeof query !== 'string') return false;
+  if (MUTATION_QUESTION_OPENER_RE.test(query)) return false;
+  if (MUTATION_FOLLOW_UP_CHITCHAT_RE.test(query)) return false;
+  if (query.trim().length > MUTATION_FOLLOW_UP_MAX_LENGTH) return false;
+  return isPendingMutationClarification(conversationHistory);
+}
+
 /**
  * Two-turn Gemini function-calling flow for AI Agent tools (create_expense, search_transactions).
  *
@@ -1726,6 +1764,7 @@ User's categories: ${userCategories || 'Food, Shopping, Bills, Travel, Entertain
 - When the user REPORTS a new transaction they spent or earned money on, call the create_expense function.
 - When the user ASKS to view, search, filter, list, or analyse their past transactions or category spending/income (e.g. "show food expenses", "kitna kharcha hua", "petrol expenses", "transactions above 500", "highest spending category", "compare food spending"), call the search_transactions function.
 - When the user wants to EDIT or UPDATE an existing transaction (e.g. "change my 500 food expense to 600", "change yesterday's petrol category to Travel", "update last transaction note"), call the edit_transaction function.
+- If your previous reply asked the user to disambiguate which transaction to edit or delete, treat their short reply (a date like "today", an ID, an amount, or a description) as the answer and call the tool again with that extra criterion — never answer such a follow-up with plain text.
 - When the user wants to DELETE or REMOVE a transaction (e.g. "delete my 500 pizza expense", "delete last transaction"), call the delete_transaction function. If they are confirming a deletion previously asked or providing confirmation, pass confirmed: true or the confirm_token.
 - When the user wants to VIEW, EDIT, or TOGGLE (disable/enable) recurring transactions (e.g. "show my recurring expenses", "disable my Netflix subscription", "update rent to 15000"), call the manage_recurring_transactions function.
 - For all other questions (general queries, greetings, concepts), answer normally in text without calling any function.
@@ -2065,7 +2104,10 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
   }
 
   // ── Agent path: transaction edit, delete, and recurring management ─────────
-  if (isTransactionMutationIntent(safeQuery)) {
+  // A clarifying follow-up ("today", "yes") continues a pending edit and must
+  // re-enter this path so the edit tool actually runs; otherwise it would reach
+  // the tool-less general model, which fabricates a success it never performed.
+  if (isTransactionMutationIntent(safeQuery) || isMutationFollowUp(safeQuery, conversationHistory)) {
     if (!hasGeminiApiKey()) {
       return mutationNotExecutedReply(safeQuery);
     }
