@@ -69,10 +69,13 @@ const PREDEFINED_PROMPTS = [
   "📊 Show my recent transactions",
 ];
 
+// Kept deliberately short so the greeting, suggestions and input all fit the
+// initial (non-scrolled) view — no detailed feature list, which the suggestion
+// cards already communicate.
 const WELCOME_MESSAGE: Message = {
   id: '1',
   role: 'ai',
-  content: "Hey there! 👋 I'm **SpendWise AI** — your personal finance assistant.\n\nI can help you with:\n- 💰 **Spending analysis** — where your money goes\n- 🔍 **Transaction search** — filter by category, date, or amount\n- 📊 **Budget tracking** — are you on track?\n- 💡 **Savings tips** — practical ways to save more\n- 🧠 **General questions** — ask me anything!\n\nYou can ask in English, Hindi, or Hinglish — whatever feels natural!"
+  content: "Hey there! 👋 I'm **SpendWise AI**, your personal finance assistant.\n\nI can track your spending, find transactions, manage budgets and share savings tips — in English, Hindi or Hinglish. Ask away!"
 };
 
 interface AskSpendWiseAIProps {
@@ -527,16 +530,17 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Suggested Prompts */}
+        {/* Suggested Prompts — compact 2×2 grid; kept tight so it, the greeting
+            and the input all fit the initial view without scrolling. */}
         {messages.length === 1 && (
-          <div className="px-4 pb-3 bg-[#F8F9FA]">
-            <p className="text-[10px] text-black/30 font-medium uppercase tracking-wider mb-2">Try asking</p>
-            <div className="grid grid-cols-2 gap-2">
+          <div className="px-4 pb-2 bg-[#F8F9FA]">
+            <p className="text-[10px] text-black/30 font-medium uppercase tracking-wider mb-1.5">Try asking</p>
+            <div className="grid grid-cols-2 gap-1.5">
               {PREDEFINED_PROMPTS.map((prompt, i) => (
                 <button
                   key={i}
                   onClick={() => handleSend(prompt)}
-                  className="text-left text-[11px] leading-snug text-black/70 bg-white hover:bg-violet-50 hover:text-violet-700 border border-black/10 hover:border-violet-200 px-3.5 py-3 min-h-[40px] rounded-xl transition-all duration-200 shadow-sm hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
+                  className="text-left text-[11px] leading-snug text-black/70 bg-white hover:bg-violet-50 hover:text-violet-700 border border-black/10 hover:border-violet-200 px-3 py-2 rounded-lg transition-all duration-200 shadow-sm hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
                 >
                   {prompt}
                 </button>
