@@ -102,6 +102,18 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
   const income = monthlyRow?.income ?? 0;
   const expenses = monthlyRow?.expenses ?? 0;
 
+  // Search scoped to THIS month's popup only — never touches the page filter.
+  // Matches the transaction name/description (`note`), case-insensitive.
+  // The parent keys this component by month, so opening a different month
+  // remounts it with a fresh (empty) query and the month context is preserved.
+  const [popupSearch, setPopupSearch] = useState('');
+
+  const visibleTransactions = useMemo(() => {
+    const q = popupSearch.trim().toLowerCase();
+    if (!q) return transactions;
+    return transactions.filter((t) => (t.note ?? '').toLowerCase().includes(q));
+  }, [transactions, popupSearch]);
+
   // Lock body scroll while open and restore it on close.
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -161,8 +173,62 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
           </div>
         </div>
 
+        {/* Search — scoped to this month's transactions only */}
+        {transactions.length > 0 && (
+          <div className="px-6 py-3 border-b border-black/5 shrink-0">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-black/40" />
+              <input
+                value={popupSearch}
+                onChange={(e) => setPopupSearch(e.target.value)}
+                placeholder={`Search in ${monthLabel}...`}
+                aria-label={`Search transactions in ${monthLabel}`}
+                className="w-full bg-black/5 border border-black/5 text-xs font-semibold rounded-xl pl-9 pr-8 py-2 text-black/80 placeholder:text-black/40 placeholder:font-medium focus:outline-none focus:ring-2 focus:ring-violet-600/30"
+              />
+              {popupSearch && (
+                <button
+                  type="button"
+                  onClick={() => setPopupSearch('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-black/40 hover:text-black hover:bg-black/5 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Modal Body — scrollable month transaction table */}
-        {transactions.length > 0 ? (
+        {transactions.length === 0 ? (
+          <div className="min-h-0 flex-1 overflow-y-auto flex flex-col items-center justify-center text-center p-10">
+            <p className="text-sm font-semibold text-black">No transactions this month</p>
+            <p className="text-xs text-black/40 mt-1 mb-4">Add one to start tracking {monthLabel}.</p>
+            <button
+              type="button"
+              onClick={onAdd}
+              disabled={isDemoUser}
+              className={`flex items-center gap-1.5 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS.primary}`}
+            >
+              <Plus className="w-4 h-4" />
+              Add Transaction
+            </button>
+          </div>
+        ) : visibleTransactions.length === 0 ? (
+          <div className="min-h-0 flex-1 overflow-y-auto flex flex-col items-center justify-center text-center p-10">
+            <p className="text-sm font-semibold text-black">No matching transactions</p>
+            <p className="text-xs text-black/40 mt-1 mb-4">
+              No transactions match “{popupSearch.trim()}” in {monthLabel}.
+            </p>
+            <button
+              type="button"
+              onClick={() => setPopupSearch('')}
+              className="px-4 py-2 rounded-xl bg-black/5 hover:bg-black/10 text-xs font-bold text-black transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
+            >
+              Clear search
+            </button>
+          </div>
+        ) : (
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 z-10 bg-black/[0.02]">
@@ -176,7 +242,7 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/5 text-xs text-black/80 font-medium">
-                {transactions.map((t) => {
+                {visibleTransactions.map((t) => {
                   const isIncome = t.transaction_type === 'income';
                   return (
                     <tr key={t.id} className="hover:bg-black/[0.01] transition-colors">
@@ -223,20 +289,6 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
                 })}
               </tbody>
             </table>
-          </div>
-        ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto flex flex-col items-center justify-center text-center p-10">
-            <p className="text-sm font-semibold text-black">No transactions this month</p>
-            <p className="text-xs text-black/40 mt-1 mb-4">Add one to start tracking {monthLabel}.</p>
-            <button
-              type="button"
-              onClick={onAdd}
-              disabled={isDemoUser}
-              className={`flex items-center gap-1.5 px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS.primary}`}
-            >
-              <Plus className="w-4 h-4" />
-              Add Transaction
-            </button>
           </div>
         )}
       </div>
@@ -1060,6 +1112,7 @@ export function HistoryPage() {
       {/* Month transaction-management modal — month comes from the clicked row */}
       {detailMonthKey && (
         <MonthlyTransactionsModal
+          key={detailMonthKey}
           monthKey={detailMonthKey}
           monthlyRow={monthlyHistoryRows.find((r) => r.month === detailMonthKey) ?? null}
           isDemoUser={isDemoUser}
