@@ -427,7 +427,7 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        className={`fixed z-[60] flex items-center justify-center w-16 h-16 bg-black text-white rounded-full shadow-lg hover:scale-105 hover:bg-gray-800 transition-[opacity,transform] duration-300 touch-none select-none ${
+        className={`fixed z-[60] flex items-center justify-center w-16 h-16 bg-black text-white rounded-full shadow-[0_12px_32px_-8px_rgba(109,40,217,0.6)] ring-1 ring-white/10 hover:scale-105 hover:bg-gray-800 transition-[opacity,transform,box-shadow] duration-300 touch-none select-none ${
           isOpen ? 'scale-0 opacity-0 pointer-events-none' : 'scale-100 opacity-100'
         }`}
         style={getButtonStyle()}
@@ -444,23 +444,25 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
           380px dialog measure exactly ~190px wide to layout audits / getBoundingClientRect,
           which is where the reported "190px chat" came from. `inert` keeps the hidden
           dialog out of the a11y tree and tab order. */}
-      <div role="dialog" aria-label="Ask SpendWise AI" inert={!isOpen} className={`fixed bottom-3 right-3 sm:bottom-6 sm:right-6 w-[calc(100vw-24px)] sm:w-[380px] max-w-[calc(100vw-24px)] h-[min(600px,calc(100dvh-48px))] bg-white rounded-3xl shadow-2xl border border-black/10 flex flex-col overflow-hidden z-[60] transition-opacity duration-300 ${isOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+      <div role="dialog" aria-label="Ask SpendWise AI" inert={!isOpen} className={`fixed bottom-3 right-3 sm:bottom-6 sm:right-6 w-[calc(100vw-24px)] sm:w-[380px] max-w-[calc(100vw-24px)] h-[min(600px,calc(100dvh-48px))] bg-white rounded-3xl border border-black/10 ring-1 ring-black/5 shadow-[0_24px_70px_-18px_rgba(76,29,149,0.42)] flex flex-col overflow-hidden z-[60] transition-opacity duration-300 ${isOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
         
-        {/* Header */}
-        <div className="bg-gradient-to-r from-violet-600 to-violet-800 p-4 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-sm overflow-hidden shrink-0">
-              <img src="/chatbot.png" alt="SpendWise AI" className="w-full h-full object-cover rounded-xl" />
+        {/* Header — kept the violet gradient identity; a soft radial highlight and
+            inset top line add depth without changing the header's footprint. */}
+        <div className="relative overflow-hidden bg-gradient-to-r from-violet-600 to-violet-800 p-4 flex items-center justify-between shrink-0 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.14),inset_0_-1px_0_0_rgba(0,0,0,0.06)]">
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[radial-gradient(130%_130%_at_0%_0%,rgba(255,255,255,0.22),transparent_58%)]" />
+          <div className="relative flex items-center gap-3">
+            <div className="w-10 h-10 bg-white/15 rounded-2xl flex items-center justify-center backdrop-blur-sm overflow-hidden shrink-0 ring-1 ring-white/25 shadow-inner">
+              <img src="/chatbot.png" alt="SpendWise AI" className="w-full h-full object-cover rounded-2xl" />
             </div>
             <div>
-              <h3 className="font-bold text-white tracking-tight">Ask SpendWise AI</h3>
+              <h3 className="font-bold text-white tracking-tight drop-shadow-sm">Ask SpendWise AI</h3>
               <div className="flex items-center gap-1.5 mt-0.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse ring-2 ring-emerald-400/30"></span>
                 <span className="text-[10px] text-white/80 font-medium uppercase tracking-widest">Online</span>
               </div>
             </div>
           </div>
-          <button onClick={() => setIsOpen(false)} aria-label="Close chat" className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/10 text-white/80 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+          <button onClick={() => setIsOpen(false)} aria-label="Close chat" className="relative w-8 h-8 flex items-center justify-center rounded-full hover:bg-white/15 text-white/80 hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -470,10 +472,10 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
           {messages.map((msg) => (
             <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div className={`flex gap-3 ${msg.searchData ? 'max-w-[95%]' : 'max-w-[85%]'} ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
-                <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${msg.role === 'user' ? 'bg-[#F5F5F5] border border-black/5' : 'bg-violet-100 text-violet-600 overflow-hidden'}`}>
+                <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${msg.role === 'user' ? 'bg-[#F5F5F5] border border-black/5 shadow-sm' : 'bg-violet-100 text-violet-600 overflow-hidden ring-1 ring-violet-200'}`}>
                   {msg.role === 'user' ? <User className="w-4 h-4 text-black/50" /> : <img src="/chatbot.png" alt="SpendWise AI" className="w-full h-full object-cover rounded-full" />}
                 </div>
-                <div className={`p-3 rounded-2xl text-sm ${msg.role === 'user' ? 'bg-black text-white rounded-tr-sm' : 'bg-white border border-black/5 text-black/80 rounded-tl-sm shadow-sm'}`}>
+                <div className={`p-3 rounded-2xl text-sm ${msg.role === 'user' ? 'bg-gradient-to-br from-gray-900 to-black text-white rounded-tr-sm shadow-[0_4px_14px_-4px_rgba(0,0,0,0.45)]' : 'bg-white border border-black/5 text-black/80 rounded-tl-sm shadow-[0_2px_10px_-4px_rgba(0,0,0,0.14)]'}`}>
                   {msg.role === 'ai' ? (
                     <>
                       {msg.content && (
@@ -516,13 +518,13 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
           {isTyping && (
             <div className="flex justify-start">
               <div className="flex gap-3 max-w-[85%] flex-row">
-                <div className="w-8 h-8 rounded-full bg-violet-100 text-violet-600 flex items-center justify-center shrink-0 overflow-hidden">
+                <div className="w-8 h-8 rounded-full bg-violet-100 text-violet-600 flex items-center justify-center shrink-0 overflow-hidden ring-1 ring-violet-200">
                   <img src="/chatbot.png" alt="SpendWise AI" className="w-full h-full object-cover rounded-full" />
                 </div>
-                <div className="p-4 rounded-2xl bg-white border border-black/5 rounded-tl-sm shadow-sm flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 bg-black/30 rounded-full animate-bounce"></span>
-                  <span className="w-1.5 h-1.5 bg-black/30 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></span>
-                  <span className="w-1.5 h-1.5 bg-black/30 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></span>
+                <div className="p-4 rounded-2xl bg-white border border-black/5 rounded-tl-sm shadow-[0_2px_10px_-4px_rgba(0,0,0,0.14)] flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 bg-violet-400 rounded-full animate-bounce"></span>
+                  <span className="w-1.5 h-1.5 bg-violet-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></span>
+                  <span className="w-1.5 h-1.5 bg-violet-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></span>
                 </div>
               </div>
             </div>
@@ -534,13 +536,13 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
             and the input all fit the initial view without scrolling. */}
         {messages.length === 1 && (
           <div className="px-4 pb-2 bg-[#F8F9FA]">
-            <p className="text-[10px] text-black/30 font-medium uppercase tracking-wider mb-1.5">Try asking</p>
+            <p className="text-[10px] text-violet-500/70 font-semibold uppercase tracking-wider mb-1.5">Try asking</p>
             <div className="grid grid-cols-2 gap-1.5">
               {PREDEFINED_PROMPTS.map((prompt, i) => (
                 <button
                   key={i}
                   onClick={() => handleSend(prompt)}
-                  className="text-left text-[11px] leading-snug text-black/70 bg-white hover:bg-violet-50 hover:text-violet-700 border border-black/10 hover:border-violet-200 px-3 py-2 rounded-lg transition-all duration-200 shadow-sm hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
+                  className="text-left text-[11px] leading-snug text-black/70 bg-white hover:bg-violet-50 hover:text-violet-700 border border-black/10 hover:border-violet-200 px-3 py-2 rounded-xl transition-all duration-200 shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:shadow-[0_6px_16px_-6px_rgba(109,40,217,0.45)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
                 >
                   {prompt}
                 </button>
@@ -553,7 +555,7 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
         <div className="p-4 bg-white border-t border-black/5 shrink-0">
           <form
             onSubmit={(e) => { e.preventDefault(); handleSend(input); }}
-            className="flex items-center gap-2 bg-[#F5F5F5] px-1.5 py-2 rounded-full border border-black/5 focus-within:border-black/20 focus-within:bg-white transition-all shadow-sm"
+            className="flex items-center gap-2 bg-[#F5F5F5] px-1.5 py-2 rounded-full border border-black/5 focus-within:border-violet-300 focus-within:bg-white focus-within:ring-4 focus-within:ring-violet-500/10 transition-all shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
           >
             <input
               type="text"
@@ -566,7 +568,7 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
             <button
               type="submit"
               disabled={!input.trim() || isTyping}
-              className="w-9 h-9 bg-black text-white rounded-full flex items-center justify-center shrink-0 disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
+              className="w-9 h-9 bg-gradient-to-br from-violet-600 to-violet-800 text-white rounded-full flex items-center justify-center shrink-0 shadow-[0_4px_12px_-4px_rgba(109,40,217,0.75)] disabled:opacity-40 disabled:shadow-none disabled:cursor-not-allowed hover:from-violet-500 hover:to-violet-700 transition-all active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
             >
               <Send className="w-3.5 h-3.5 -ml-0.5" />
             </button>
