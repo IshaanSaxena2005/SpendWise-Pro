@@ -1631,6 +1631,25 @@ const TRANSACTION_EDIT_RE = new RegExp(
   'i'
 );
 
+// Edit phrasings the verb list above does not cover, yet which the codebase's
+// own clarification copy recommends ("mera last transaction ₹200 kar do") and
+// which users naturally type:
+//   - Hinglish imperative: "…transaction 200 kar do" / "…transaction ko 500 kar do"
+//   - English "set"/"make": "set my last transaction to 200" / "make my last
+//     transaction 200" (both require an amount)
+// Scoped to a TRANSACTION noun (never budget/goal/amount) so "mera budget 5000
+// kar do" and "set a savings goal" stay on their own paths. Without this the
+// request matched no mutation intent, reached the tool-less general model, and
+// that model narrated an update it never performed — a false success.
+const EDIT_TXN_OBJECT =
+  '(?:transaction|transactions|expense|expenses|kharcha|kharch|entry|entries|payment|payments|purchase|purchases)';
+const TRANSACTION_EDIT_IMPERATIVE_RE = new RegExp(
+  `(?:\\b${EDIT_TXN_OBJECT}\\b[^.?!]*\\b(?:kar\\s*do|kardo|kar\\s*de|kar\\s*dena|kar\\s*diya)\\b` +
+    `|\\b(?:kar\\s*do|kardo|kar\\s*de|kar\\s*dena|kar\\s*diya)\\b[^.?!]*\\b${EDIT_TXN_OBJECT}\\b` +
+    `|\\b(?:set|make)\\b[^.?!]*\\b${EDIT_TXN_OBJECT}\\b[^.?!]*\\d)`,
+  'i'
+);
+
 // Delete verbs must appear with a concrete target in the same clause —
 // either order: "delete my 500 pizza expense" / "mera last transaction delete karo".
 const TRANSACTION_DELETE_RE = new RegExp(
@@ -1666,6 +1685,7 @@ function isTransactionMutationIntent(query) {
   if (NON_TRANSACTION_DESTINATION_RE.test(query)) return false;
   return (
     TRANSACTION_EDIT_RE.test(query) ||
+    TRANSACTION_EDIT_IMPERATIVE_RE.test(query) ||
     TRANSACTION_DELETE_RE.test(query) ||
     GENERIC_DELETE_TARGET_RE.test(query) ||
     RECURRING_MANAGE_RE.test(query)
@@ -1835,6 +1855,210 @@ async function handleUndoRedo(userId, userEmail, query) {
       type: isUndo ? 'transaction_undone' : 'transaction_redone',
       data: { action_type: actionType, transaction: t },
     },
+    requiresDataRefresh: true,
+  };
+}
+
+// ── Sequential multi-target delete ───────────────────────────────────────────
+// "Delete hoodie and zinger" names TWO targets. Bulk deletion is deliberately
+// NOT performed: the first target is deleted, then the user is asked before the
+// next one. No server-side session is needed — the pending state lives in the
+// assistant's own reply, which the client echoes back as conversation history,
+// so a follow-up can only ever act on a target the assistant explicitly listed
+// (it can never delete an unrelated transaction).
+const MULTI_DELETE_TARGETS_PER_TURN_MAX = 8;
+
+const DELETE_VERB_RE = /\b(?:delete|remove|cancel|mitao|hatao|hata\s+do|hata)\b/i;
+
+const DELETE_TARGET_STOPWORDS = new Set([
+  'my', 'the', 'this', 'that', 'these', 'those', 'mera', 'meri', 'mere', 'usko', 'isko',
+  'please', 'pls', 'plz', 'kindly', 'today', 'tomorrow', 'yesterday', 'aaj', 'kal', 'parso',
+  'from', 'out', 'of', 'se', 'ko', 'ka', 'ki', 'hai', 'hain', 'and', 'aur', 'also', 'bhi',
+  'transaction', 'transactions', 'expense', 'expenses', 'entry', 'entries', 'payment',
+  'payments', 'purchase', 'purchases', 'kharcha', 'kharch', 'record', 'records',
+]);
+
+// Returns 2+ delete targets when the query names several transactions in one
+// request; otherwise null, so a single/unspecified delete keeps its current
+// flow unchanged.
+function extractMultiDeleteTargets(query) {
+  if (!query || typeof query !== 'string') return null;
+  if (MUTATION_QUESTION_OPENER_RE.test(query)) return null;
+  if (NON_TRANSACTION_DESTINATION_RE.test(query)) return null;
+  // An edit or recurring-management request is never a plain multi-delete.
+  if (TRANSACTION_EDIT_RE.test(query) || TRANSACTION_EDIT_IMPERATIVE_RE.test(query)) return null;
+  if (RECURRING_MANAGE_RE.test(query)) return null;
+  if (!(TRANSACTION_DELETE_RE.test(query) || GENERIC_DELETE_TARGET_RE.test(query))) return null;
+
+  const verb = DELETE_VERB_RE.exec(query);
+  if (!verb) return null;
+  // Everything after the delete verb, up to the end of the clause.
+  const rest = query.slice(verb.index + verb[0].length).split(/[.?!;\n]/)[0];
+
+  const segments = rest.split(/\s*(?:,|&|\/|\+|\band\b|\baur\b)\s*/i);
+  const targets = [];
+  for (const segment of segments) {
+    const words = segment
+      .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
+      .filter((w) => !DELETE_TARGET_STOPWORDS.has(w.toLowerCase()));
+    const t = words.join(' ').trim();
+    if (t.length < 2) continue;
+    if (!targets.some((x) => x.toLowerCase() === t.toLowerCase())) targets.push(t);
+    if (targets.length >= MULTI_DELETE_TARGETS_PER_TURN_MAX) break;
+  }
+  return targets.length >= 2 ? targets : null;
+}
+
+// The pending target list (and the "next" item to delete) are read back out of
+// the assistant's previous reply.
+const MULTI_DELETE_PENDING_RE =
+  /(?:haven'?t been deleted yet|abhi delete nahi huye?|अभी delete नहीं हुए?)\s*:?\s*([^\n]+)/i;
+const MULTI_DELETE_NEXT_EN_RE = /delete\s+(.+?)\s+next/i;
+const MULTI_DELETE_NEXT_HI_RE = /(?:main|mai)\s+(.+?)\s+ko\s+ab\s+delete\s+kar\s+doon/i;
+
+function parseMultiDeletePending(conversationHistory) {
+  if (!Array.isArray(conversationHistory) || conversationHistory.length === 0) return null;
+  const last = conversationHistory[conversationHistory.length - 1];
+  if (!last || typeof last.content !== 'string') return null;
+  const isAssistant = last.role === 'ai' || last.role === 'assistant' || last.role === 'model';
+  if (!isAssistant) return null;
+  const marker = MULTI_DELETE_PENDING_RE.exec(last.content);
+  if (!marker) return null;
+
+  const remaining = marker[1]
+    .split(/[,，]/)
+    .map((s) => s.replace(/[.?!]+\s*$/, '').trim())
+    .filter(Boolean);
+
+  let next = null;
+  const en = MULTI_DELETE_NEXT_EN_RE.exec(last.content);
+  const hi = MULTI_DELETE_NEXT_HI_RE.exec(last.content);
+  if (en) next = en[1].trim();
+  else if (hi) next = hi[1].trim();
+  if (!next && remaining.length) next = remaining[0];
+  if (next) next = next.replace(/[.?!]+$/, '').trim();
+
+  if (!next) return null;
+  return { remaining, next };
+}
+
+// Affirmative / negative follow-ups, English + Hinglish. Negative is tested
+// first so "mat karo" is never read as the "kar do" affirmative.
+const MULTI_DELETE_NEGATIVE_RE =
+  /^\s*(?:no|nope|nah|nahi|nahin|na|not\s+now|later|mat\s+karo|mat\s+kar|rehne\s+do|chhod\s+do|chhor\s+do|no\s+thanks|stop|cancel)\s*[.!]*\s*$/i;
+const MULTI_DELETE_AFFIRMATIVE_RE =
+  /^\s*(?:yes|yeah|yep|yup|ya|y|sure|ok|okay|k|haan|han|ha|ji|ji\s+haan|theek\s+hai|thik\s+hai|sahi|kardo|kar\s*do|go\s+ahead|do\s+it|delete\s+it|delete\s+karo)\s*[.!]*\s*$/i;
+
+function capitalizeFirst(s) {
+  const str = String(s || '');
+  return str ? str.charAt(0).toUpperCase() + str.slice(1) : str;
+}
+
+function formatDeletedLabel(t) {
+  const amount = t && t.amount !== undefined ? `₹${t.amount}` : '';
+  const desc = t && t.description ? capitalizeFirst(t.description) : 'Transaction';
+  return `${desc}${amount ? ` (${amount})` : ''}`;
+}
+
+function buildMultiDeletePrompt(query, deletedLabel, remaining) {
+  const list = remaining.join(', ');
+  const lang = detectChatLanguage(query);
+  if (lang === 'hinglish') {
+    return `✅ ${deletedLabel} delete ho gaya.\n\nYeh requested transactions abhi delete nahi huye: ${list}.\nKya main ${remaining[0]} ko ab delete kar doon?`;
+  }
+  if (lang === 'hi') {
+    return `✅ ${deletedLabel} delete हो गया।\n\nये requested transactions अभी delete नहीं हुए: ${list}.\nक्या मैं ${remaining[0]} को अब delete कर दूँ?`;
+  }
+  return `✅ ${deletedLabel} deleted successfully.\n\nThese requested transactions haven't been deleted yet: ${list}.\nWould you like me to delete ${remaining[0]} next?`;
+}
+
+function buildMultiDeleteFinalReply(query, deletedLabel) {
+  const lang = detectChatLanguage(query);
+  if (lang === 'hinglish') return `✅ ${deletedLabel} delete ho gaya. Saare requested transactions delete ho gaye.`;
+  if (lang === 'hi') return `✅ ${deletedLabel} delete हो गया। सभी requested transactions delete हो गए।`;
+  return `✅ ${deletedLabel} deleted successfully. All requested transactions have been deleted.`;
+}
+
+/**
+ * Handle the sequential multi-target delete flow deterministically (no model):
+ *   - initial "delete A and B"  → delete A, ask about B (do not touch B yet)
+ *   - "yes"/"haan" follow-up    → delete the pending target only
+ *   - "no"/"nahi" follow-up     → leave the pending target unchanged
+ * Reuses the same owner-scoped, reversible delete service as the normal path.
+ * Returns null when the query is not part of a multi-delete flow.
+ */
+async function handleMultiDeleteTurn(userId, userEmail, query, conversationHistory) {
+  const { executeDeleteTransaction } = getAgentModule();
+
+  // 1. Follow-up to a pending multi-delete prompt.
+  const pending = parseMultiDeletePending(conversationHistory);
+  if (pending) {
+    const negative = MULTI_DELETE_NEGATIVE_RE.test(query);
+    const affirmative = !negative && MULTI_DELETE_AFFIRMATIVE_RE.test(query);
+
+    if (negative) {
+      const lang = detectChatLanguage(query);
+      const msg =
+        lang === 'hinglish'
+          ? `Theek hai, ${pending.next} ko waisa hi chhoda hai.`
+          : lang === 'hi'
+          ? `ठीक है, ${pending.next} को वैसा ही छोड़ दिया है।`
+          : `Okay, I've left ${pending.next} unchanged.`;
+      return { response: msg, actionExecuted: null, requiresDataRefresh: false };
+    }
+
+    if (affirmative) {
+      const result = await executeDeleteTransaction(userId, userEmail, { search_description: pending.next });
+      if (!result.success) {
+        return {
+          response: `I couldn't delete "${pending.next}"${result.message ? `: ${result.message}` : ' — no matching transaction was found.'}`,
+          actionExecuted:
+            result.status === 'ambiguous'
+              ? { type: 'transaction_ambiguous', matches: result.matches }
+              : null,
+          requiresDataRefresh: false,
+        };
+      }
+      const label = formatDeletedLabel(result.transaction);
+      const remaining = pending.remaining.filter((t) => t.toLowerCase() !== pending.next.toLowerCase());
+      return {
+        response:
+          remaining.length === 0
+            ? buildMultiDeleteFinalReply(query, label)
+            : buildMultiDeletePrompt(query, label, remaining),
+        actionExecuted: { type: 'transaction_deleted', data: result.transaction },
+        requiresDataRefresh: true,
+      };
+    }
+
+    // Not a yes/no — a stray message or a brand-new command must never touch the
+    // pending target. Let it continue on the normal flow.
+    return null;
+  }
+
+  // 2. Initial multi-target request.
+  const targets = extractMultiDeleteTargets(query);
+  if (!targets) return null;
+
+  const result = await executeDeleteTransaction(userId, userEmail, { search_description: targets[0] });
+  if (!result.success) {
+    // Could not act on the first target: an ambiguous match is reported as such,
+    // anything else falls through to the existing single-delete path.
+    if (result.status === 'ambiguous') {
+      return {
+        response: result.message,
+        actionExecuted: { type: 'transaction_ambiguous', matches: result.matches },
+        requiresDataRefresh: false,
+      };
+    }
+    return null;
+  }
+
+  return {
+    response: buildMultiDeletePrompt(query, formatDeletedLabel(result.transaction), targets.slice(1)),
+    actionExecuted: { type: 'transaction_deleted', data: result.transaction },
     requiresDataRefresh: true,
   };
 }
@@ -2186,6 +2410,28 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
       });
       return undoRedo;
     }
+  }
+
+  // ── Deterministic sequential multi-target delete ──────────────────────────
+  // "delete hoodie and zinger" names more than one target. Bulk deletion is
+  // deliberately not performed: the first target is removed, then the user is
+  // asked before the next. Pending state is read back out of the assistant's
+  // own previous reply, so a follow-up ("yes"/"haan"/"no"/"nahi") can only ever
+  // act on a target the assistant explicitly listed. Runs after undo/redo (an
+  // explicit "undo" always restores the last deletion) and returns null for a
+  // single/unspecified delete, leaving the existing flow untouched.
+  try {
+    const multiDelete = await handleMultiDeleteTurn(userId, userEmail, safeQuery, conversationHistory);
+    if (multiDelete) {
+      console.log('[AI Chat]', {
+        source: 'multi_delete',
+        actionExecuted: multiDelete.actionExecuted?.type || null,
+        durationMs: Date.now() - started,
+      });
+      return multiDelete;
+    }
+  } catch (err) {
+    console.error('[AI Chat] multi-delete path failed, falling through:', err.message);
   }
 
   // ── Agent path: expense creation via Gemini Function Calling ──────────────

@@ -317,6 +317,55 @@ async function executeEditTransaction(userId, userEmail, editParams = {}, userQu
     };
   }
 
+  // 3b. Re-read the authoritative row and confirm the change actually landed.
+  // `affectedRows` counts MATCHED rows, not CHANGED ones — a no-op UPDATE still
+  // reports 1 — so a success may only be reported once the database reflects
+  // the intended values. The confirmation is then built from this persisted row,
+  // never from the locally computed values.
+  const [verifyRows] = await pool.query(
+    `SELECT e.id, e.category_id, c.name AS category_name, e.amount,
+            e.transaction_type, e.expense_date, e.note
+       FROM expenses e
+       LEFT JOIN categories c ON e.category_id = c.id
+      WHERE e.id = ? AND e.user_id = ?`,
+    [transactionId, userId]
+  );
+
+  if (verifyRows.length === 0) {
+    return {
+      success: false,
+      message: 'Transaction could not be updated or was removed.',
+    };
+  }
+
+  const persisted = verifyRows[0];
+  const persistedDate = persisted.expense_date instanceof Date
+    ? persisted.expense_date.toISOString().split('T')[0]
+    : String(persisted.expense_date).split('T')[0];
+  const persistedNote = persisted.note != null ? String(persisted.note) : '';
+
+  const mismatch =
+    Number(persisted.amount) !== Number(updatedAmount) ||
+    Number(persisted.category_id) !== Number(updatedCategoryId) ||
+    persistedNote !== String(updatedDescription ?? '') ||
+    persistedDate !== String(updatedDate).split('T')[0] ||
+    String(persisted.transaction_type) !== String(updatedTxnType);
+
+  if (mismatch) {
+    return {
+      success: false,
+      message: 'The update did not persist — the transaction was left unchanged.',
+    };
+  }
+
+  // Confirmation values now come from the persisted row (source of truth).
+  updatedAmount = Number(persisted.amount);
+  updatedCategoryId = Number(persisted.category_id);
+  updatedCategoryName = persisted.category_name || updatedCategoryName;
+  updatedDescription = persistedNote;
+  updatedDate = persistedDate;
+  updatedTxnType = persisted.transaction_type;
+
   // 4. Learning & side-effects
   if (editParams.new_category_name && updatedDescription) {
     const isCorrection = updatedCategoryId !== existingTxn.category_id;

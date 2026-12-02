@@ -69,7 +69,7 @@ const {
   mapOpenAIResponse,
   classifyFallbackError,
 } = require('../services/fallbackProvider');
-const { callGeminiChatWithTools, handleAIChat } = require('../services/aiChatService');
+const { callGeminiChatWithTools, handleAIChat, isTransactionMutationIntent } = require('../services/aiChatService');
 const { AI_TOOLS, executeCreateExpense } = require('../services/aiAgentService');
 const { undoLastAction } = require('../services/aiActionHistoryService');
 const { executeEditTransaction } = require('../services/transactionEditService');
@@ -995,4 +995,143 @@ test('a general question after a clarification is not hijacked into the edit flo
   const res = await handleAIChat(userDB, 'what is a SIP?', clarificationHistory, EMAIL_DB, crypto.randomUUID());
   assert.equal(typeof res, 'string', 'a question keeps the general (tool-less) path');
   assert.match(res, /systematic investment plan/i);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Part 6 — edit-intent coverage (false-success root cause)
+//
+// Production reported an update "succeeding" in the chatbot while the row was
+// unchanged. Root cause: these edit phrasings matched NO mutation regex, so the
+// WRITE request fell through to the tool-less general model, which narrated an
+// update that was never dispatched. They must now enter the mutation tool path.
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('edit phrasings that read like an update are routed to the mutation tool path', () => {
+  const mutations = [
+    'update my last transaction to 200',
+    'mera last transaction 200 kar do',
+    'mera last transaction ko 200 kar do',
+    'set my last transaction to 200',
+    'make my last transaction 200',
+  ];
+  for (const q of mutations) {
+    assert.equal(isTransactionMutationIntent(q), true, `"${q}" must be treated as a transaction mutation`);
+  }
+
+  // Non-transaction imperatives must stay OFF the mutation path.
+  const nonMutations = [
+    'mera budget 5000 kar do',
+    'set a savings goal',
+    'how much did I spend this month?',
+  ];
+  for (const q of nonMutations) {
+    assert.equal(isTransactionMutationIntent(q), false, `"${q}" must not be treated as a transaction mutation`);
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Part 7 — sequential multi-target delete
+//
+// "delete A and B" must never imply both were removed. The first target is
+// deleted immediately; the rest are confirmed one at a time. Pending state is
+// read back out of the assistant's own reply, so a follow-up can only ever act
+// on a target the assistant explicitly listed.
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('a multi-target delete removes the first target, then asks before the next', async () => {
+  geminiHandler = gemini503;
+  const hoodieId = await insertFoodExpense(750, 'MultiHoodieTest');
+  const zingerId = await insertFoodExpense(250, 'MultiZingerTest');
+
+  const first = await handleAIChat(userDB, 'delete MultiHoodieTest and MultiZingerTest', [], EMAIL_DB, crypto.randomUUID());
+
+  assert.equal(first.actionExecuted?.type, 'transaction_deleted', 'the first target is deleted immediately');
+  assert.equal(first.requiresDataRefresh, true);
+  assert.match(String(first.response), /MultiHoodieTest/i, 'the deleted target is named');
+  assert.match(String(first.response), /haven'?t been deleted yet|nahi huye/i, 'the pending target is disclosed');
+  assert.match(String(first.response), /MultiZingerTest/i, 'the pending target is named');
+
+  const [hoodieGone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [hoodieId, userDB]);
+  const [zingerStill] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [zingerId, userDB]);
+  assert.equal(hoodieGone.length, 0, 'the first target is gone');
+  assert.equal(zingerStill.length, 1, 'the second target is NOT deleted before the user confirms');
+
+  // "yes" continues the sequence and deletes ONLY the disclosed pending target.
+  const history = [
+    { role: 'user', content: 'delete MultiHoodieTest and MultiZingerTest' },
+    { role: 'ai', content: first.response },
+  ];
+  const second = await handleAIChat(userDB, 'yes', history, EMAIL_DB, crypto.randomUUID());
+
+  assert.equal(second.actionExecuted?.type, 'transaction_deleted', 'the pending target is deleted on "yes"');
+  const [zingerGone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [zingerId, userDB]);
+  assert.equal(zingerGone.length, 0, 'the pending target is deleted after confirmation');
+
+  // Undo restores the most recent deletion (the pending target), not the first.
+  const undo = await handleAIChat(userDB, 'undo', [], EMAIL_DB, crypto.randomUUID());
+  assert.equal(undo.actionExecuted?.type, 'transaction_undone');
+  const [zingerBack] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [zingerId, userDB]);
+  assert.equal(zingerBack.length, 1, 'undo restores the last deleted transaction');
+});
+
+test('a "no"/"nahi" follow-up leaves the pending multi-delete target untouched', async () => {
+  geminiHandler = gemini503;
+  await insertFoodExpense(400, 'MultiSweaterTest');
+  const jacketId = await insertFoodExpense(500, 'MultiJacketTest');
+
+  const first = await handleAIChat(userDB, 'delete MultiSweaterTest and MultiJacketTest', [], EMAIL_DB, crypto.randomUUID());
+  assert.equal(first.actionExecuted?.type, 'transaction_deleted');
+
+  const history = [
+    { role: 'user', content: 'delete MultiSweaterTest and MultiJacketTest' },
+    { role: 'ai', content: first.response },
+  ];
+
+  for (const reply of ['nahi', 'no']) {
+    const second = await handleAIChat(userDB, reply, history, EMAIL_DB, crypto.randomUUID());
+    assert.equal(second.actionExecuted, null, `"${reply}" must not delete anything`);
+    assert.match(String(second.response), /unchanged|chhoda|waisa/i, `"${reply}" is acknowledged as a decline`);
+    const [still] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [jacketId, userDB]);
+    assert.equal(still.length, 1, `"${reply}" leaves the pending target intact`);
+  }
+});
+
+test('a Hinglish "haan" follow-up continues the pending multi-delete', async () => {
+  geminiHandler = gemini503;
+  await insertFoodExpense(300, 'MultiKurtiTest');
+  const sareeId = await insertFoodExpense(700, 'MultiSareeTest');
+
+  const first = await handleAIChat(userDB, 'delete MultiKurtiTest aur MultiSareeTest', [], EMAIL_DB, crypto.randomUUID());
+  assert.equal(first.actionExecuted?.type, 'transaction_deleted');
+
+  const history = [
+    { role: 'user', content: 'delete MultiKurtiTest aur MultiSareeTest' },
+    { role: 'ai', content: first.response },
+  ];
+  const second = await handleAIChat(userDB, 'haan', history, EMAIL_DB, crypto.randomUUID());
+
+  assert.equal(second.actionExecuted?.type, 'transaction_deleted', 'Hinglish "haan" deletes the pending target');
+  const [sareeGone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [sareeId, userDB]);
+  assert.equal(sareeGone.length, 0, 'the pending target is deleted on "haan"');
+});
+
+test('an unrelated reply during a pending multi-delete never deletes the pending target', async () => {
+  geminiHandler = gemini503;
+  await insertFoodExpense(300, 'MultiKurtiTwoTest');
+  const sareeId = await insertFoodExpense(700, 'MultiSareeTwoTest');
+
+  const first = await handleAIChat(userDB, 'delete MultiKurtiTwoTest and MultiSareeTwoTest', [], EMAIL_DB, crypto.randomUUID());
+  assert.equal(first.actionExecuted?.type, 'transaction_deleted');
+  assert.match(String(first.response), /MultiSareeTwoTest/);
+
+  const history = [
+    { role: 'user', content: 'delete MultiKurtiTwoTest and MultiSareeTwoTest' },
+    { role: 'ai', content: first.response },
+  ];
+
+  // An unrelated message must not be read as a "yes".
+  await handleAIChat(userDB, 'how much did I spend this month?', history, EMAIL_DB, crypto.randomUUID());
+
+  const [sareeStill] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [sareeId, userDB]);
+  assert.equal(sareeStill.length, 1, 'the pending target is untouched by an unrelated message');
 });

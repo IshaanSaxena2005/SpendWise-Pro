@@ -51,6 +51,12 @@ describe('Phase D: Transaction Edit, Safe Delete & Recurring Management', () => 
       let updated = false;
       pool.query = async (sql, params) => {
         if (sql.includes('SELECT e.id') && sql.includes('e.id = ? AND e.user_id = ?')) {
+          // Model real persistence: before the UPDATE the row is the original
+          // one; after it, a re-read returns the NEW values (the edit service
+          // re-reads the row to confirm the write landed before reporting success).
+          if (updated) {
+            return [[{ id: 42, user_id: userA, category_id: 3, category_name: 'Travel', amount: 600, transaction_type: 'expense', expense_date: '2026-11-28', note: 'Pizza dinner' }]];
+          }
           return [[{ id: 42, user_id: userA, category_id: 1, category_name: 'Food', amount: 500, transaction_type: 'expense', expense_date: '2026-11-28', note: 'Pizza dinner' }]];
         }
         if (sql.includes('SELECT id, name FROM categories')) {
