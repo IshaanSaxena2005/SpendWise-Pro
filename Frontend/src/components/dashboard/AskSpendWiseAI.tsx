@@ -55,10 +55,6 @@ interface Message {
   retryText?: string;
   retryKey?: string;
   searchData?: SearchData;
-  deleteConfirm?: {
-    confirmToken: string;
-    transaction: TransactionItem;
-  };
 }
 
 interface PendingRequest {
@@ -246,8 +242,6 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
   }, [user?.id]);
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const pendingRequestRef = useRef<PendingRequest | null>(null);
 
@@ -393,16 +387,17 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
         searchData: action?.type === 'transaction_search'
           ? action.data as SearchData
           : undefined,
-        deleteConfirm: action?.type === 'delete_confirmation_required'
-          ? {
-              confirmToken: (action.data as any)?.confirm_token,
-              transaction: (action.data as any)?.transaction,
-            }
-          : undefined,
       };
       setMessages(prev => [...prev, aiMsg]);
-      // Notify dashboard to refresh data after confirmed mutations
-      const mutationTypes = ['expense_created', 'transaction_updated', 'transaction_deleted', 'recurring_updated'];
+      // Notify dashboard to refresh data after mutations and undo/redo
+      const mutationTypes = [
+        'expense_created',
+        'transaction_updated',
+        'transaction_deleted',
+        'transaction_undone',
+        'transaction_redone',
+        'recurring_updated',
+      ];
       if (action && mutationTypes.includes(action.type)) {
         notifyFinanceDataChanged();
       }
@@ -497,97 +492,6 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
                         <SearchResultCard data={msg.searchData} />
                       )}
 
-                      {/* Explicit Delete Confirmation Widget */}
-                      {msg.deleteConfirm && (
-                        <div className="mt-3 p-3 bg-red-50/80 border border-red-200/80 rounded-xl space-y-2">
-                          <p className="text-xs text-red-800 font-medium">
-                            Delete confirmation requested:
-                          </p>
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (deleting) return;
-                                setDeleting(true);
-                                try {
-                                  const res = await aiAPI.confirmDelete(msg.deleteConfirm!.confirmToken);
-                                  if (res.data.success) {
-                                    const successMsg = {
-                                      id: crypto.randomUUID(),
-                                      role: 'ai' as const,
-                                      content: `✅ Transaction #${msg.deleteConfirm!.transaction.id} deleted.`,
-                                    };
-                                    setMessages((prev) => [...prev, successMsg]);
-                                    notifyFinanceDataChanged();
-                                  } else {
-                                    const failMsg = {
-                                      id: crypto.randomUUID(),
-                                      role: 'ai' as const,
-                                      content: res.data.message || 'Failed to delete transaction.',
-                                      isError: true,
-                                    };
-                                    setMessages((prev) => [...prev, failMsg]);
-                                  }
-                                } catch (e: any) {
-                                  const errMsg = {
-                                    id: crypto.randomUUID(),
-                                    role: 'ai' as const,
-                                    content: e?.response?.data?.message || e?.response?.data?.error || 'Failed to delete transaction.',
-                                    isError: true,
-                                  };
-                                  setMessages((prev) => [...prev, errMsg]);
-                                } finally {
-                                  setDeleting(false);
-                                }
-                              }}
-                              disabled={deleting}
-                              className="px-3 py-1.5 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                            >
-                              {deleting ? 'Deleting…' : 'Yes, Delete'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (cancelling) return;
-                                setCancelling(true);
-                                try {
-                                  const res = await aiAPI.cancelDelete(msg.deleteConfirm!.confirmToken);
-                                  if (res.data.success) {
-                                    const cancelMsg = {
-                                      id: crypto.randomUUID(),
-                                      role: 'ai' as const,
-                                      content: 'Deletion cancelled.',
-                                    };
-                                    setMessages((prev) => [...prev, cancelMsg]);
-                                  } else {
-                                    const failMsg = {
-                                      id: crypto.randomUUID(),
-                                      role: 'ai' as const,
-                                      content: res.data.message || 'Failed to cancel deletion.',
-                                      isError: true,
-                                    };
-                                    setMessages((prev) => [...prev, failMsg]);
-                                  }
-                                } catch (e: any) {
-                                  const errMsg = {
-                                    id: crypto.randomUUID(),
-                                    role: 'ai' as const,
-                                    content: e?.response?.data?.message || e?.response?.data?.error || 'Failed to cancel deletion.',
-                                    isError: true,
-                                  };
-                                  setMessages((prev) => [...prev, errMsg]);
-                                } finally {
-                                  setCancelling(false);
-                                }
-                              }}
-                              disabled={cancelling}
-                              className="px-3 py-1.5 text-xs font-medium bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                            >
-                              {cancelling ? 'Cancelling…' : 'Cancel'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
                       {msg.isError && msg.retryKey && msg.retryText && (
                         <button
                           type="button"

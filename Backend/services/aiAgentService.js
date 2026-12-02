@@ -6,6 +6,7 @@ const learningService = require('./learningService');
 const emailNotificationService = require('./emailNotificationService');
 const { CATEGORY_KEYWORDS, CATEGORY_ALIASES } = require('../constants/categoryKeywords');
 const { toIstDateString, getIstDate } = require('./recurringExecutionService');
+const { recordAction } = require('./aiActionHistoryService');
 
 // ── Strict UUID v4 Validation ─────────────────────────────────────────────
 /**
@@ -392,6 +393,30 @@ async function executeCreateExpense(userId, userEmail, args, originalQuery = '')
       transaction_type: txnType,
     };
 
+    // 9f. Record the reversible 'create' action so the user can "undo" it.
+    //     Best-effort: if it cannot be recorded the expense still stands, it is
+    //     simply not undoable. The snapshot uses the canonical `note` column so
+    //     a redo re-inserts the row with the same description.
+    try {
+      await recordAction(userId, 'create', {
+        expense: {
+          id: expenseId,
+          user_id: userId,
+          category_id: categoryId,
+          category_name: categoryName,
+          amount,
+          expense_date: expenseDate,
+          note: description,
+          is_recurring: false,
+          recurring_transaction_id: null,
+          goal_id: null,
+          transaction_type: txnType,
+        },
+      });
+    } catch (err) {
+      console.error('[AI Tool] recordAction(create) failed:', err.message);
+    }
+
     // 10. Post-Commit Side Effects (executed only on first-time commit, not repeated on retry)
     try {
       await learningService.learnFromUserChoice(userId, description, categoryId);
@@ -595,7 +620,7 @@ const AI_TOOLS = [
       },
       {
         name: 'delete_transaction',
-        description: 'Initiate or request deletion of an existing transaction. You can identify the transaction by transaction_id, relative_descriptor ("last", "latest"), search_amount, search_description, or search_category_name. If confirm_token is provided from a previous deletion request, or confirmed is true with transaction_id, the deletion is executed.',
+        description: 'Delete an existing transaction immediately. Identify the transaction by transaction_id, relative_descriptor ("last", "latest"), search_amount, search_description, or search_category_name. The deletion is applied at once and can be reversed by the user with "undo".',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -619,10 +644,6 @@ const AI_TOOLS = [
             search_category_name: {
               type: 'STRING',
               description: 'Category name of the transaction to delete.',
-            },
-            confirm_token: {
-              type: 'STRING',
-              description: 'Single-use confirmation token received from a prior prepare deletion response.',
             },
           },
         },
@@ -681,7 +702,7 @@ const AI_TOOLS = [
 ];
 
 const { executeEditTransaction } = require('./transactionEditService');
-const { prepareDeleteTransaction, executeConfirmDelete } = require('./transactionDeleteService');
+const { executeDeleteTransaction } = require('./transactionDeleteService');
 const {
   searchRecurringTransactions,
   executeEditRecurringTransaction,
@@ -692,8 +713,7 @@ module.exports = {
   executeCreateExpense,
   executeSearchAndAnalysis,
   executeEditTransaction,
-  prepareDeleteTransaction,
-  executeConfirmDelete,
+  executeDeleteTransaction,
   searchRecurringTransactions,
   executeEditRecurringTransaction,
   executeToggleRecurringTransaction,

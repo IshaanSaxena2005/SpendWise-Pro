@@ -237,6 +237,7 @@ before(async () => {
 
 after(async () => {
   if (userId) {
+    await pool.query('DELETE FROM ai_action_history WHERE user_id = ?', [userId]);
     await pool.query('DELETE FROM transaction_delete_tokens WHERE user_id = ?', [userId]);
     await pool.query('DELETE FROM expenses WHERE user_id = ?', [userId]);
     await pool.query('DELETE FROM budgets WHERE user_id = ?', [userId]);
@@ -273,12 +274,24 @@ test('L2. transaction EDIT identification resolves against the note field', asyn
   assert.equal(byNote.transaction.description, NOTE);
 });
 
-test('L3. delete preparation identifies the transaction via note and issues a token', async () => {
-  const { prepareDeleteTransaction } = require('../services/transactionDeleteService');
-  const res = await prepareDeleteTransaction(userId, EMAIL, { search_description: 'SchemaTruthNote' });
-  assert.equal(res.success, true, `prepare must succeed: ${res.message || ''}`);
-  assert.equal(res.requires_confirmation, true);
-  assert.ok(res.confirm_token, 'a confirmation token must be issued');
+test('L3. delete executes immediately (note-based) and undo restores the row', async () => {
+  const { executeDeleteTransaction } = require('../services/transactionDeleteService');
+  const { undoLastAction } = require('../services/aiActionHistoryService');
+
+  const res = await executeDeleteTransaction(userId, EMAIL, { search_description: 'SchemaTruthNote' });
+  assert.equal(res.success, true, `delete must succeed: ${res.message || ''}`);
+  assert.equal(res.deleted, true, 'deletion is applied immediately');
   assert.equal(Number(res.transaction.id), Number(expenseId));
   assert.equal(res.transaction.description, NOTE, 'delete identification must read the note field');
+
+  // The row is really gone…
+  const [gone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [expenseId, userId]);
+  assert.equal(gone.length, 0, 'the row is deleted with no confirmation step');
+
+  // …and "undo" restores it with the original values.
+  const undone = await undoLastAction(userId, EMAIL);
+  assert.equal(undone.success, true, `undo must succeed: ${undone.message || ''}`);
+  const [back] = await pool.query('SELECT note, amount FROM expenses WHERE id = ? AND user_id = ?', [expenseId, userId]);
+  assert.equal(back.length, 1, 'undo restores the deleted row');
+  assert.equal(back[0].note, NOTE, 'restored row keeps its original note');
 });

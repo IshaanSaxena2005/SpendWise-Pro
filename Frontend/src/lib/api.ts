@@ -356,12 +356,6 @@ export const aiAPI = {
     }>('/ai/chat', { query, conversationHistory, idempotencyKey }),
   categorize: (description: string) =>
     api.post<CategorizeResponse>('/ai/categorize', { description }),
-  // Explicit transaction-deletion endpoints (Phase D): called directly by the
-  // delete-confirmation widget — Gemini never authorizes a delete.
-  confirmDelete: (confirm_token: string) =>
-    api.post<{ success: boolean; message?: string }>('/ai/transactions/confirm-delete', { confirm_token }),
-  cancelDelete: (confirm_token: string) =>
-    api.post<{ success: boolean; message?: string }>('/ai/transactions/cancel-delete', { confirm_token }),
 };
 
 export const recurringAPI = {

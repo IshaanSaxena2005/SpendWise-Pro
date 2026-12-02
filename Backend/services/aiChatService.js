@@ -1710,6 +1710,135 @@ function isMutationFollowUp(query, conversationHistory) {
   return isPendingMutationClarification(conversationHistory);
 }
 
+// ── Undo / Redo intent ───────────────────────────────────────────────────────
+// Undo and redo are deterministic, database-backed stack operations. They are
+// NEVER handed to the model: the model would narrate a reversal it did not
+// perform. The phrases are explicit so an unrelated sentence ("I don't want to
+// undo anything", "how do I undo my budget?") is never mistaken for a command.
+const UNDO_INTENT_RE =
+  /(?:\bundo\b(?!\s+(?:my\s+)?(?:budget|budgets|goal|goals|savings?|limit|limits)\b)|\brevert\b(?!\s+(?:my\s+)?(?:budget|budgets|goal|goals|savings?)\b)|\b(?:wapas|wapis)\s+(?:kar\s*(?:do|de|dena)|karo)\b|\bcancel\s+my\s+last\s+(?:change|action|operation)\b)/i;
+
+const REDO_INTENT_RE =
+  /(?:\bredo\b|\b(?:dobara|dubara)\s+(?:apply\s+)?(?:kar\s*(?:do|de|dena)|karo)\b|\bphir\s*se\s+(?:apply\s+)?(?:kar\s*(?:do|de|dena)|karo)\b)/i;
+
+// A negated mention ("I don't want to undo") is not a command to reverse anything.
+const UNDO_NEGATION_RE = /\b(?:don'?t|doesn'?t|do\s+not|dont|no|not|nahi|nahin|mat|never)\b/i;
+
+function isUndoIntent(query) {
+  if (!query || typeof query !== 'string') return false;
+  if (MUTATION_QUESTION_OPENER_RE.test(query)) return false;
+  if (UNDO_NEGATION_RE.test(query)) return false;
+  if (MUTATION_FOLLOW_UP_CHITCHAT_RE.test(query)) return false;
+  return UNDO_INTENT_RE.test(query);
+}
+
+function isRedoIntent(query) {
+  if (!query || typeof query !== 'string') return false;
+  if (MUTATION_QUESTION_OPENER_RE.test(query)) return false;
+  if (UNDO_NEGATION_RE.test(query)) return false;
+  if (MUTATION_FOLLOW_UP_CHITCHAT_RE.test(query)) return false;
+  return REDO_INTENT_RE.test(query);
+}
+
+/**
+ * Execute a deterministic undo/redo of the user's latest eligible mutation.
+ * The reply is built exclusively from the service result — the model is never
+ * consulted, so a reversed action can never be reported unless the database
+ * confirmed it. Returns null when the query is not an undo/redo command.
+ */
+async function handleUndoRedo(userId, userEmail, query) {
+  const isUndo = isUndoIntent(query);
+  const isRedo = !isUndo && isRedoIntent(query);
+  if (!isUndo && !isRedo) return null;
+
+  const { undoLastAction, redoLastAction } = require('./aiActionHistoryService');
+  const result = isUndo
+    ? await undoLastAction(userId, userEmail)
+    : await redoLastAction(userId, userEmail);
+
+  const lang = detectChatLanguage(query);
+
+  if (!result.success) {
+    let message = result.message;
+    if (result.nothingToDo) {
+      const copy = isUndo
+        ? {
+            en: 'There is nothing to undo — no recent action is available.',
+            hinglish: 'Undo karne ke liye koi recent action nahi hai.',
+            hi: 'पूर्ववत करने के लिए कोई हालिया कार्रवाई नहीं है।',
+          }
+        : {
+            en: 'There is nothing to redo — no recently undone action is available.',
+            hinglish: 'Redo karne ke liye koi undone action nahi hai.',
+            hi: 'फिर से लागू करने के लिए कोई पूर्ववत कार्रवाई नहीं है।',
+          };
+      message = lang === 'hinglish' ? copy.hinglish : lang === 'hi' ? copy.hi : copy.en;
+    }
+    return { response: message, actionExecuted: null, requiresDataRefresh: false };
+  }
+
+  const actionType = result.actionType;
+  const t = result.transaction || {};
+  const label = [t.amount !== undefined ? `₹${t.amount}` : '', t.description].filter(Boolean).join(' – ');
+
+  const MESSAGES = {
+    undo: {
+      create: {
+        en: 'Done! The expense you just added has been removed.',
+        hinglish: 'Ho gaya! Abhi add kiya gaya expense hata diya.',
+        hi: 'हो गया! अभी जोड़ा गया expense हटा दिया।',
+      },
+      edit: {
+        en: 'Done! The transaction has been restored to its previous values.',
+        hinglish: 'Ho gaya! Transaction purani values par wapas le aaya.',
+        hi: 'हो गया! Transaction पुरानी values पर वापस ले आया।',
+      },
+      delete: {
+        en: `Done! The deleted expense${label ? ` (${label})` : ''} has been restored.`,
+        hinglish: `Ho gaya! Delete kiya gaya expense${label ? ` (${label})` : ''} wapas restore kar diya.`,
+        hi: `हो गया! Delete किया गया expense${label ? ` (${label})` : ''} वापस restore कर दिया।`,
+      },
+    },
+    redo: {
+      create: {
+        en: 'Done! The expense has been added again.',
+        hinglish: 'Ho gaya! Expense dobara add kar diya.',
+        hi: 'हो गया! Expense दोबारा add कर दिया।',
+      },
+      edit: {
+        en: 'Done! The change has been applied again.',
+        hinglish: 'Ho gaya! Change dobara apply kar diya.',
+        hi: 'हो गया! Change दोबारा apply कर दिया।',
+      },
+      delete: {
+        en: `Done! The expense${label ? ` (${label})` : ''} has been deleted again.`,
+        hinglish: `Ho gaya! Expense${label ? ` (${label})` : ''} dobara delete kar diya.`,
+        hi: `हो गया! Expense${label ? ` (${label})` : ''} दोबारा delete कर दिया।`,
+      },
+    },
+  };
+
+  const entry = MESSAGES[isUndo ? 'undo' : 'redo'][actionType];
+  const message = entry
+    ? lang === 'hinglish'
+      ? entry.hinglish
+      : lang === 'hi'
+      ? entry.hi
+      : entry.en
+    : isUndo
+    ? 'Done! The last action has been reversed.'
+    : 'Done! The last action has been re-applied.';
+
+  return {
+    response: message,
+    actionExecuted: {
+      type: isUndo ? 'transaction_undone' : 'transaction_redone',
+      data: { action_type: actionType, transaction: t },
+    },
+    requiresDataRefresh: true,
+  };
+}
+
 /**
  * Two-turn Gemini function-calling flow for AI Agent tools (create_expense, search_transactions).
  *
@@ -1725,7 +1854,7 @@ async function callGeminiChatWithTools(userId, userQuery, userEmail, conversatio
     executeCreateExpense,
     executeSearchAndAnalysis,
     executeEditTransaction,
-    prepareDeleteTransaction,
+    executeDeleteTransaction,
     searchRecurringTransactions,
     executeEditRecurringTransaction,
     executeToggleRecurringTransaction,
@@ -1765,7 +1894,8 @@ User's categories: ${userCategories || 'Food, Shopping, Bills, Travel, Entertain
 - When the user ASKS to view, search, filter, list, or analyse their past transactions or category spending/income (e.g. "show food expenses", "kitna kharcha hua", "petrol expenses", "transactions above 500", "highest spending category", "compare food spending"), call the search_transactions function.
 - When the user wants to EDIT or UPDATE an existing transaction (e.g. "change my 500 food expense to 600", "change yesterday's petrol category to Travel", "update last transaction note"), call the edit_transaction function.
 - If your previous reply asked the user to disambiguate which transaction to edit or delete, treat their short reply (a date like "today", an ID, an amount, or a description) as the answer and call the tool again with that extra criterion — never answer such a follow-up with plain text.
-- When the user wants to DELETE or REMOVE a transaction (e.g. "delete my 500 pizza expense", "delete last transaction"), call the delete_transaction function. If they are confirming a deletion previously asked or providing confirmation, pass confirmed: true or the confirm_token.
+- When the user wants to DELETE or REMOVE a transaction (e.g. "delete my 500 pizza expense", "delete last transaction", "remove KFC"), call the delete_transaction function. The deletion is applied IMMEDIATELY and stays reversible — never ask the user to confirm.
+- If the user says "undo" or "redo" (e.g. "undo", "redo", "wapas kar do", "dobara apply karo"), do NOT call a function and do NOT answer — this is handled elsewhere.
 - When the user wants to VIEW, EDIT, or TOGGLE (disable/enable) recurring transactions (e.g. "show my recurring expenses", "disable my Netflix subscription", "update rent to 15000"), call the manage_recurring_transactions function.
 - For all other questions (general queries, greetings, concepts), answer normally in text without calling any function.
 - Mirror the user's language: reply in English, Hindi, or Hinglish matching their input.
@@ -1833,10 +1963,10 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
   } else if (toolName === 'edit_transaction') {
     toolResult = await executeEditTransaction(userId, userEmail, fc.args || {}, userQuery);
   } else if (toolName === 'delete_transaction') {
-      const dArgs = fc.args || {};
-      // Deletion must be confirmed via a dedicated endpoint.
-      // Gemini can only prepare deletion; direct confirmation is disabled.
-      toolResult = await prepareDeleteTransaction(userId, userEmail, dArgs);
+    // Deletion is a single, immediate, reversible step: the tool snapshots the
+    // full row into ai_action_history and deletes it in one transaction. There
+    // is no confirmation token any more — "undo" is the safety net.
+    toolResult = await executeDeleteTransaction(userId, userEmail, fc.args || {});
   } else if (toolName === 'manage_recurring_transactions') {
     const rArgs = fc.args || {};
     if (rArgs.action === 'edit') {
@@ -1941,37 +2071,34 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
   }
 
   if (toolName === 'delete_transaction') {
-    // Deletion is a two-step, user-confirmed flow. A confirmation token only
-    // means the deletion was PREPARED, not performed — so the model's prose must
-    // never be reused here (it says "removed" after merely preparing). A
-    // deletion is only ever reported once the tool actually deleted the row.
-    if (toolResult.deleted) {
+    // The deletion already happened inside the tool (one atomic, reversible
+    // step). The model's Turn-2 prose is never reused: it narrates a removal
+    // even when the tool failed or matched nothing. The reply is built purely
+    // from the tool result, so a delete is reported only once the row is gone.
+    if (toolResult.success && toolResult.deleted) {
       const t = toolResult.transaction || {};
+      const lang = detectChatLanguage(userQuery);
+      const label = [t.amount !== undefined ? `₹${t.amount}` : '', t.description].filter(Boolean).join(' – ');
       confirmationText =
-        toolResult.message ||
-        `Deleted ${t.transaction_type} of ₹${t.amount} (${t.category_name} – "${t.description}") successfully.`;
+        lang === 'hinglish'
+          ? `${label || 'Transaction'} delete ho gaya. Wapas laane ke liye "undo" likhein.`
+          : lang === 'hi'
+          ? `${label || 'Transaction'} delete हो गया। वापस लाने के लिए "undo" लिखें।`
+          : `${label || 'Transaction'} expense deleted successfully. Say "undo" to restore it.`;
       return {
         response: confirmationText,
         actionExecuted: { type: 'transaction_deleted', data: t },
         requiresDataRefresh: true,
       };
     }
-    if (toolResult.requires_confirmation) {
-      return {
-        response: toolResult.message || 'Please confirm the deletion to proceed.',
-        actionExecuted: {
-          type: 'delete_confirmation_required',
-          data: {
-            confirm_token: toolResult.confirm_token,
-            transaction: toolResult.transaction,
-          },
-        },
-        requiresDataRefresh: false,
-      };
-    }
     return {
-      response: toolResult.message || 'Could not prepare the deletion.',
-      actionExecuted: null,
+      response:
+        toolResult.message ||
+        'Could not delete that transaction. Please specify which one to remove.',
+      actionExecuted:
+        toolResult.status === 'ambiguous'
+          ? { type: 'transaction_ambiguous', matches: toolResult.matches }
+          : null,
       requiresDataRefresh: false,
     };
   }
@@ -2042,6 +2169,23 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
   const safeQuery = sanitizePromptText(userQuery, 500);
   if (!safeQuery) {
     return "Please ask a question — I'm here to help with finances or anything else!";
+  }
+
+  // ── Deterministic undo / redo of the latest transaction mutation ───────────
+  // Handled entirely in the DB layer; the model is never consulted, so a
+  // reversal is reported only when the backend actually confirms it. This runs
+  // first so an undo/redo phrase can never be mis-routed to the mutation or
+  // general path.
+  if (isUndoIntent(safeQuery) || isRedoIntent(safeQuery)) {
+    const undoRedo = await handleUndoRedo(userId, userEmail, safeQuery);
+    if (undoRedo) {
+      console.log('[AI Chat]', {
+        source: 'undo_redo',
+        actionExecuted: undoRedo.actionExecuted?.type || null,
+        durationMs: Date.now() - started,
+      });
+      return undoRedo;
+    }
   }
 
   // ── Agent path: expense creation via Gemini Function Calling ──────────────
@@ -2191,5 +2335,7 @@ module.exports = {
   isExpenseCreationIntent,
   isTransactionSearchIntent,
   isTransactionMutationIntent,
+  isUndoIntent,
+  isRedoIntent,
   callGeminiChatWithTools,
 };

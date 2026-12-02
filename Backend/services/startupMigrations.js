@@ -452,6 +452,11 @@ async function runStartupMigrations() {
   //     creation (Gemini and the fallback provider alike) could not work at all.
   //     Idempotent CREATE TABLE IF NOT EXISTS; no data is touched.
   await applyMigrationFile('010_create_expense_idempotency_keys.sql');
+  // 12. AI action history for chatbot undo/redo (migration 012). Idempotent
+  //     CREATE TABLE IF NOT EXISTS; stores a full snapshot of every AI-driven
+  //     create/edit/delete so a delete stays reversible and "undo"/"redo" work
+  //     across page refreshes and chat sessions.
+  await applyMigrationFile('012_create_ai_action_history.sql');
 }
 
 module.exports = {

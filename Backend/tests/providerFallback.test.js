@@ -71,7 +71,7 @@ const {
 } = require('../services/fallbackProvider');
 const { callGeminiChatWithTools, handleAIChat } = require('../services/aiChatService');
 const { AI_TOOLS, executeCreateExpense } = require('../services/aiAgentService');
-const { executeConfirmDelete } = require('../services/transactionDeleteService');
+const { undoLastAction } = require('../services/aiActionHistoryService');
 const { executeEditTransaction } = require('../services/transactionEditService');
 const { getIstDate } = require('../services/recurringExecutionService');
 const pool = require('../config/db');
@@ -767,12 +767,13 @@ test("editing another user's transaction is refused and never updates the row", 
   assert.equal(Number(row[0].amount), 100, "the owner's row is unchanged");
 });
 
-test('a Groq delete call asks for confirmation and never claims the row was removed', async () => {
+test('a Groq delete call deletes immediately (no confirmation) and the row disappears', async () => {
   geminiHandler = gemini503;
   const note = 'ZingerDeleteTarget';
   const targetId = await insertFoodExpense(100, note);
 
   // Turn 2 deliberately hallucinates success — the exact production symptom.
+  // The reply must be built from the tool result, never from this prose.
   fallbackHandler = (url, body) => {
     const hasToolResult = Array.isArray(body.messages) && body.messages.some((m) => m.role === 'tool');
     if (hasToolResult) return fallbackText("I've removed the Zinger transaction (₹100 on 1 Dec 2026).");
@@ -781,22 +782,23 @@ test('a Groq delete call asks for confirmation and never claims the row was remo
 
   const res = await callGeminiChatWithTools(userDB, 'delete the Zinger transaction', EMAIL_DB, [], crypto.randomUUID());
 
-  assert.equal(res.actionExecuted?.type, 'delete_confirmation_required');
-  assert.ok(res.actionExecuted.data.confirm_token, 'a confirmation token is issued');
-  assert.ok(!/removed|deleted/i.test(res.response), 'the reply must never claim the deletion happened');
-  assert.equal(res.requiresDataRefresh, false);
+  assert.equal(res.actionExecuted?.type, 'transaction_deleted', 'the delete executes immediately, no confirmation step');
+  assert.equal(res.requiresDataRefresh, true);
+  assert.notEqual(res.response, "I've removed the Zinger transaction (₹100 on 1 Dec 2026).", 'the hallucinated prose is never surfaced');
 
-  const [still] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
-  assert.equal(still.length, 1, 'the row still exists until the user explicitly confirms');
-
-  // Confirming with the issued token actually deletes it (end-to-end).
-  const del = await executeConfirmDelete(userDB, EMAIL_DB, { confirm_token: res.actionExecuted.data.confirm_token });
-  assert.equal(del.success, true);
   const [gone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
-  assert.equal(gone.length, 0, 'confirming removes the row');
+  assert.equal(gone.length, 0, 'the row is removed in the same tool call');
+
+  // The deletion is reversible: "undo" restores the exact original row.
+  const undo = await undoLastAction(userDB, EMAIL_DB);
+  assert.equal(undo.success, true);
+  const [restored] = await pool.query('SELECT amount, note FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
+  assert.equal(restored.length, 1, 'undo restores the row');
+  assert.equal(Number(restored[0].amount), 100);
+  assert.equal(restored[0].note, note);
 });
 
-test('KFC delete phrasings route through confirmation instead of general chat', async () => {
+test('KFC delete phrasings delete immediately through the tool instead of general chat', async () => {
   geminiHandler = gemini503;
   const phrases = [
     'remove kfc transanantion today',
@@ -815,20 +817,16 @@ test('KFC delete phrasings route through confirmation instead of general chat', 
 
     const res = await handleAIChat(userDB, query, [], EMAIL_DB, crypto.randomUUID());
 
-    assert.equal(res.actionExecuted?.type, 'delete_confirmation_required', `${query} must request explicit confirmation`);
-    assert.ok(res.actionExecuted.data.confirm_token, 'confirmation token is returned');
-    assert.ok(!/removed|deleted/i.test(res.response), 'the model success prose is never surfaced');
-    assert.equal(res.requiresDataRefresh, false);
+    assert.equal(res.actionExecuted?.type, 'transaction_deleted', `${query} must delete immediately with no confirmation`);
+    assert.equal(res.requiresDataRefresh, true);
+    assert.notEqual(res.response, "I've removed the KFC transaction.", 'the model success prose is never surfaced');
 
-    const [still] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
-    assert.equal(still.length, 1, 'the transaction remains until explicit confirmation');
-
-    const deletion = await executeConfirmDelete(userDB, EMAIL_DB, {
-      confirm_token: res.actionExecuted.data.confirm_token,
-    });
-    assert.equal(deletion.success, true);
     const [gone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [targetId, userDB]);
-    assert.equal(gone.length, 0, 'confirmation removes the intended transaction');
+    assert.equal(gone.length, 0, 'the intended transaction is removed in one step');
+
+    // Restore so the redo/undo stack does not leak between loop iterations.
+    const undo = await undoLastAction(userDB, EMAIL_DB);
+    assert.equal(undo.success, true, 'the delete stays reversible');
   }
 });
 

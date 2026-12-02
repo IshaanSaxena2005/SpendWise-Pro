@@ -135,6 +135,30 @@ test('1c. startup migrations create the create_expense idempotency table (migrat
   assert.equal(rows.length, 1, 'expense_idempotency_keys exists after startup migrations');
 });
 
+test('1d. startup migrations create the AI action-history table (migration 012)', async () => {
+  // Undo/redo for chatbot transaction mutations depends on ai_action_history
+  // existing on every database, so migration 012 must be wired into the startup
+  // path (a hand-run-only migration would make "delete" unrecoverable in prod).
+  assert.ok(
+    SOURCE.includes("applyMigrationFile('012_create_ai_action_history.sql')"),
+    'runStartupMigrations must apply migration 012'
+  );
+
+  const sql = fs.readFileSync(
+    path.join(__dirname, '..', 'migrations', '012_create_ai_action_history.sql'),
+    'utf8'
+  );
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS ai_action_history/);
+
+  // Behaviourally: after the startup path runs, the table exists.
+  await runStartupMigrations();
+  const [rows] = await pool.query(
+    `SELECT TABLE_NAME FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ai_action_history'`
+  );
+  assert.equal(rows.length, 1, 'ai_action_history exists after startup migrations');
+});
+
 // ── 2. Behaviour against the real database ──────────────────────────────────
 
 test('2. runStartupMigrations does not resurrect a deliberately deleted canonical category', async () => {

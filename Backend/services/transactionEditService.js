@@ -3,6 +3,7 @@ const { DEMO_EMAIL } = require('../config/constants');
 const { learnFromUserChoice } = require('./learningService');
 const { checkAnomaly, createAnomalyNotificationOnce } = require('./anomalyService');
 const { checkAndSendBudgetEmails } = require('./emailNotificationService');
+const { recordAction } = require('./aiActionHistoryService');
 
 function getAgentHelpers() {
   return require('./aiAgentService');
@@ -348,6 +349,35 @@ async function executeEditTransaction(userId, userEmail, editParams = {}, userQu
     expense_date: updatedDate,
     transaction_type: updatedTxnType,
   };
+
+  // Record a reversible 'edit' action so the user can "undo" it. Best-effort:
+  // an un-recordable edit still stands, it is just not undoable. The `before`
+  // and `after` snapshots use the canonical `note` column so undo/redo can
+  // rewrite the row exactly.
+  try {
+    await recordAction(userId, 'edit', {
+      before: {
+        id: existingTxn.id,
+        amount: existingTxn.amount,
+        category_id: existingTxn.category_id,
+        category_name: existingTxn.category_name,
+        note: existingTxn.description,
+        expense_date: existingTxn.expense_date,
+        transaction_type: existingTxn.transaction_type,
+      },
+      after: {
+        id: updatedTransaction.id,
+        amount: updatedTransaction.amount,
+        category_id: updatedTransaction.category_id,
+        category_name: updatedTransaction.category_name,
+        note: updatedTransaction.description,
+        expense_date: updatedTransaction.expense_date,
+        transaction_type: updatedTransaction.transaction_type,
+      },
+    });
+  } catch (err) {
+    console.error('[EditTransaction] recordAction(edit) failed:', err.message);
+  }
 
   return {
     success: true,

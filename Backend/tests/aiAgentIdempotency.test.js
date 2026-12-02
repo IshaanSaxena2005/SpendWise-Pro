@@ -122,6 +122,13 @@ describe('Phase A – Request-Scoped Idempotency & Concurrency', () => {
       },
       query: async (sql, params) => {
         log.queries.push({ sql, params });
+        // The reversible-action history (ai_action_history) is written in its
+        // own best-effort transaction AFTER the create commits. Simulate it so
+        // recordAction() succeeds exactly as it would against the real table.
+        if (typeof sql === 'string' && sql.includes('ai_action_history')) {
+          if (sql.includes('COALESCE(MAX(seq)')) return [[{ next_seq: 1 }]];
+          return [{ affectedRows: 1 }];
+        }
         if (customQueryHandler) {
           return customQueryHandler(sql, params, log);
         }
@@ -138,7 +145,7 @@ describe('Phase A – Request-Scoped Idempotency & Concurrency', () => {
     let connInstance;
 
     pool.getConnection = async () => {
-      connInstance = createMockConnection((sql, params) => {
+      const conn = createMockConnection((sql, params) => {
         if (sql.includes('INSERT INTO expense_idempotency_keys')) {
           return [{ affectedRows: 1 }]; // new key
         }
@@ -150,7 +157,10 @@ describe('Phase A – Request-Scoped Idempotency & Concurrency', () => {
         }
         return [[]];
       });
-      return connInstance;
+      // Keep the FIRST connection (the create transaction); recordAction opens
+      // a second, separate connection afterwards which this test ignores.
+      if (!connInstance) connInstance = conn;
+      return conn;
     };
 
     const args = {
@@ -656,13 +666,16 @@ describe('Phase A – Request-Scoped Idempotency & Concurrency', () => {
     let connFail;
 
     pool.getConnection = async () => {
-      connSuccess = createMockConnection((sql) => {
+      const conn = createMockConnection((sql) => {
         if (sql.includes('INSERT INTO expense_idempotency_keys')) return [{ affectedRows: 1 }];
         if (sql.includes('INSERT INTO expenses')) return [{ insertId: 1 }];
         if (sql.includes('UPDATE expense_idempotency_keys')) return [{ affectedRows: 1 }];
         return [[]];
       });
-      return connSuccess;
+      // Keep the FIRST connection (the create transaction); recordAction opens
+      // a second, separate connection afterwards which this test ignores.
+      if (!connSuccess) connSuccess = conn;
+      return conn;
     };
 
     await executeCreateExpense(10, 'user@test.com', {
