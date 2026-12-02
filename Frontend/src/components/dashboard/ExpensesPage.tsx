@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { LoadingSpinner } from './LoadingSpinner';
-import { Search, Download, Edit2, Trash2, ChevronLeft, ChevronRight, Receipt, Repeat2 } from 'lucide-react';
+import { Search, X, Download, Edit2, Trash2, ChevronLeft, ChevronRight, Receipt, Repeat2 } from 'lucide-react';
 import { expenseAPI, categoryAPI, analyticsAPI, recurringAPI, budgetAPI, type Transaction, type Category, type Budget } from '../../lib/api';
 import { formatCategoryLabel, getCategoryIcon, getCategoryBadgeClasses } from '../../lib/categoryIcons';
 import { CategoryEmoji } from './CategoryEmoji';
@@ -9,6 +9,7 @@ import { RecurringManagementModal } from './RecurringManagementModal';
 import { subscribeFinanceDataChanged, notifyFinanceDataChanged } from '../../lib/financeEvents';
 import { toAmount } from '../../lib/budgetUtils';
 import { formatDate } from '../../lib/dateUtils';
+import { matchesTransactionSearch } from '../../lib/transactionSearch';
 import { toCSV, downloadCSV } from '../../lib/csvExport';
 import { useAuth } from '../../context/AuthContext';
 import { DEMO_EMAIL } from '../../lib/constants';
@@ -157,7 +158,7 @@ export function ExpensesPage() {
   // --- Filtering ---
   const filtered = useMemo(() => {
     return transactions.filter((t) => {
-      const matchSearch = !search || (t.note || '').toLowerCase().includes(search.toLowerCase());
+      const matchSearch = matchesTransactionSearch(t, search);
       const matchCat = catFilter === 'all' || t.category_id === Number(catFilter);
       const matchFrom = !dateFrom || t.expense_date >= dateFrom;
       const matchTo = !dateTo || t.expense_date <= dateTo;
@@ -351,14 +352,28 @@ export function ExpensesPage() {
           <div className="relative flex-1 min-w-[180px]">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-black/30" />
             <input
-              className="w-full bg-[#F5F5F5] rounded-xl pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-black/10"
+              className="w-full bg-[#F5F5F5] rounded-xl pl-9 pr-9 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-black/10"
               placeholder="Search transactions..."
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
                 setPage(1);
               }}
+              aria-label="Search transactions"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setPage(1);
+                }}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-black/30 hover:text-black/70 hover:bg-black/5 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
           <select
             className="bg-[#F5F5F5] rounded-xl px-3 py-2 text-sm focus:outline-none cursor-pointer min-w-[140px]"
@@ -582,9 +597,13 @@ export function ExpensesPage() {
                       <div className="w-16 h-16 bg-[#F5F5F5] rounded-2xl flex items-center justify-center mb-4 border border-black/5">
                         <Receipt className="w-8 h-8 text-black/20" />
                       </div>
-                      <p className="text-base font-semibold text-black mb-1.5">No transactions found</p>
+                      <p className="text-base font-semibold text-black mb-1.5">
+                        {search.trim() ? 'No matching transactions' : 'No transactions found'}
+                      </p>
                       <p className="text-sm text-black/40 max-w-[300px] leading-relaxed mx-auto">
-                        No expenses found. Add your first expense.
+                        {search.trim()
+                          ? `No transactions match “${search.trim()}”. Try a different search or clear the filters.`
+                          : 'No expenses found. Add your first expense.'}
                       </p>
                     </div>
                   </td>
