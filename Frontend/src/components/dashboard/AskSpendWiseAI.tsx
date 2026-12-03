@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { X, Send, User, ArrowUpRight, ArrowDownRight, ChevronRight } from 'lucide-react';
+import { X, Send, User, ArrowUpRight, ArrowDownRight, ChevronRight, Bot } from 'lucide-react';
 import { aiAPI } from '../../lib/api';
 import ReactMarkdown from 'react-markdown';
 import { useAuth } from '../../context/AuthContext';
@@ -422,19 +422,25 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
 
   return (
     <>
-      {/* Floating Button — draggable */}
+      {/* Floating Button — draggable. Premium white/black/violet treatment that
+          matches SpendWise Pro's design language (no dark navy/blue). Kept
+          visually distinct from the SAVI voice launcher at the bottom-centre. */}
       <button
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        className={`fixed z-[60] flex items-center justify-center w-16 h-16 bg-black text-white rounded-full shadow-[0_12px_32px_-8px_rgba(109,40,217,0.6)] ring-1 ring-white/10 hover:scale-105 hover:bg-gray-800 transition-[opacity,transform,box-shadow] duration-300 touch-none select-none ${
+        className={`group fixed z-[60] flex items-center justify-center w-16 h-16 rounded-2xl bg-white text-violet-600 ring-1 ring-violet-200 shadow-[0_12px_32px_-8px_rgba(139,92,246,0.55)] hover:scale-105 hover:ring-violet-300 hover:shadow-[0_16px_40px_-8px_rgba(139,92,246,0.72)] active:scale-95 transition-[opacity,transform,box-shadow,background-color] duration-300 touch-none select-none ${
           isOpen ? 'scale-0 opacity-0 pointer-events-none' : 'scale-100 opacity-100'
         }`}
         style={getButtonStyle()}
         aria-label="Open Ask SpendWise AI chat"
         title="Ask SpendWise AI"
       >
-        <img src="/chatbot.png" alt="Chatbot" className="w-full h-full object-cover rounded-full pointer-events-none" />
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 rounded-2xl bg-gradient-to-br from-violet-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300"
+        />
+        <Bot className="relative w-7 h-7 pointer-events-none" />
       </button>
 
       {/* Chat Window — fixed bottom-right on all breakpoints. Mobile: viewport-safe
