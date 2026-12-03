@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { X, Send, User, ArrowUpRight, ArrowDownRight, ChevronRight, Bot } from 'lucide-react';
+import { X, Send, User, ArrowUpRight, ArrowDownRight, ChevronRight } from 'lucide-react';
 import { aiAPI } from '../../lib/api';
 import ReactMarkdown from 'react-markdown';
 import { useAuth } from '../../context/AuthContext';
@@ -440,7 +440,12 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
           aria-hidden="true"
           className="absolute inset-0 rounded-2xl bg-gradient-to-br from-violet-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300"
         />
-        <Bot className="relative w-7 h-7 pointer-events-none" />
+        <img
+          src="/chatbot.png"
+          alt=""
+          aria-hidden="true"
+          className="relative w-11 h-11 object-contain pointer-events-none"
+        />
       </button>
 
       {/* Chat Window — fixed bottom-right on all breakpoints. Mobile: viewport-safe
@@ -458,7 +463,7 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[radial-gradient(130%_130%_at_0%_0%,rgba(255,255,255,0.22),transparent_58%)]" />
           <div className="relative flex items-center gap-3">
             <div className="w-10 h-10 bg-white/15 rounded-2xl flex items-center justify-center backdrop-blur-sm shrink-0 ring-1 ring-white/25 shadow-inner">
-              <Bot className="w-5 h-5 text-white" />
+              <img src="/chatbot.png" alt="" aria-hidden="true" className="w-8 h-8 object-contain" />
             </div>
             <div>
               <h3 className="font-bold text-white tracking-tight drop-shadow-sm">Ask SpendWise AI</h3>
@@ -479,7 +484,9 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
             <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div className={`flex gap-3 ${msg.searchData ? 'max-w-[95%]' : 'max-w-[85%]'} ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
                 <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${msg.role === 'user' ? 'bg-[#F5F5F5] border border-black/5 shadow-sm' : 'bg-violet-100 text-violet-600 overflow-hidden ring-1 ring-violet-200'}`}>
-                  {msg.role === 'user' ? <User className="w-4 h-4 text-black/50" /> : <Bot className="w-4 h-4" />}
+                  {msg.role === 'user'
+                    ? <User className="w-4 h-4 text-black/50" />
+                    : <img src="/chatbot.png" alt="" aria-hidden="true" className="w-7 h-7 object-contain" />}
                 </div>
                 <div className={`p-3 rounded-2xl text-sm ${msg.role === 'user' ? 'bg-gradient-to-br from-gray-900 to-black text-white rounded-tr-sm shadow-[0_4px_14px_-4px_rgba(0,0,0,0.45)]' : 'bg-white border border-black/5 text-black/80 rounded-tl-sm shadow-[0_2px_10px_-4px_rgba(0,0,0,0.14)]'}`}>
                   {msg.role === 'ai' ? (
@@ -525,7 +532,7 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
             <div className="flex justify-start">
               <div className="flex gap-3 max-w-[85%] flex-row">
                 <div className="w-8 h-8 rounded-full bg-violet-100 text-violet-600 flex items-center justify-center shrink-0 ring-1 ring-violet-200">
-                  <Bot className="w-4 h-4" />
+                  <img src="/chatbot.png" alt="" aria-hidden="true" className="w-7 h-7 object-contain" />
                 </div>
                 <div className="p-4 rounded-2xl bg-white border border-black/5 rounded-tl-sm shadow-[0_2px_10px_-4px_rgba(0,0,0,0.14)] flex items-center gap-1">
                   <span className="w-1.5 h-1.5 bg-violet-400 rounded-full animate-bounce"></span>
