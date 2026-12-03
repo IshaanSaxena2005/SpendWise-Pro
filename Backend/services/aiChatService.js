@@ -96,6 +96,82 @@ function mutationNotExecutedReply(query) {
 const PROSE_WRITE_CLAIM_RE =
   /\b(?:done|added|created|recorded|logged|saved|stored|successfully)\b|add\s+kar\s+diya|jod\s+diya|likh\s+diya|ho\s+gaya|save\s+kar\s+liya|जोड़\s+दिया|लिख\s+दिया|हो\s+गया/i;
 
+// ── SAVI identity & capabilities ─────────────────────────────────────────────
+// SAVI's name and abilities are answered from fixed, language-matched replies
+// instead of the model, so its identity can never drift to "SpendWise AI" or be
+// confused with the separate "Ask SpendWise AI" text chatbot. Less common
+// phrasings still fall through to the general model, whose prompt also states
+// SAVI's identity. Patterns are anchored so a finance question that merely
+// contains "what can you do" (e.g. "what can you do about my budget?") is not
+// hijacked.
+const SAVI_NAME_RE = new RegExp(
+  '^\\s*(?:(?:hey|hi|hello|savi)\\b[\\s,]*)*' +
+    '(?:' +
+    "what(?:'s| is)?\\s+your\\s+name|who\\s+are\\s+you|introduce\\s+yourself|tell\\s+me\\s+about\\s+yourself" +
+    '|tumhara\\s+naam(?:\\s+kya\\s+hai)?|aapka\\s+naam(?:\\s+kya\\s+hai)?|tera\\s+naam(?:\\s+kya\\s+hai)?|tum\\s+kaun(?:\\s+ho)?|aap\\s+kaun(?:\\s+ho)?' +
+    '|तुम्हारा\\s*नाम(?:\\s*क्या\\s*है)?|आपका\\s*नाम(?:\\s*क्या\\s*है)?|तुम\\s*कौन(?:\\s*हो)?|आप\\s*कौन(?:\\s*हो)?' +
+    ')\\s*[?!.।]*\\s*$',
+  'i'
+);
+
+const SAVI_CAPABILITIES_RE = new RegExp(
+  '^\\s*(?:(?:hey|hi|hello|savi)\\b[\\s,]*)*' +
+    '(?:' +
+    'what\\s+can\\s+you\\s+do|what\\s+do\\s+you\\s+do|what\\s+are\\s+you\\s+able\\s+to\\s+do|what\\s+all\\s+can\\s+you\\s+do' +
+    '|what\\s+can\\s+you\\s+help\\s+(?:me\\s+)?with|how\\s+can\\s+you\\s+help(?:\\s+me)?|what\\s+are\\s+your\\s+capabilit\\w*|list\\s+your\\s+capabilit\\w*' +
+    '|tum\\s+kya\\s+kar\\s+sakti\\s+ho|tum\\s+kya\\s+kar\\s+sakte\\s+ho|aap\\s+kya\\s+kar\\s+sakti\\s+ho|aap\\s+kya\\s+kar\\s+sakte\\s+ho|kya\\s+kar\\s+sakti\\s+ho|kya\\s+kar\\s+sakte\\s+ho' +
+    '|तुम\\s*क्या\\s*कर\\s*सकत\\w*|आप\\s*क्या\\s*कर\\s*सकत\\w*|क्या\\s*कर\\s*सकत\\w*' +
+    ')\\s*[?!.।]*\\s*$',
+  'i'
+);
+
+/**
+ * Fixed, language-matched reply for identity ("what is your name?") and
+ * capability ("what can you do?") questions. Returns null when the query is
+ * neither, so the caller falls through to the normal routing chain.
+ */
+function buildIdentityReply(query) {
+  const asksName = SAVI_NAME_RE.test(query);
+  const asksCapabilities = SAVI_CAPABILITIES_RE.test(query);
+  if (!asksName && !asksCapabilities) return null;
+  const lang = detectChatLanguage(query);
+
+  if (asksName) {
+    if (lang === 'hi') return 'मैं SAVI हूँ — आपकी SpendWise AI असिस्टेंट।';
+    if (lang === 'hinglish') return 'Main SAVI hoon — aapki SpendWise AI assistant.';
+    return "I'm SAVI, your SpendWise AI assistant.";
+  }
+
+  if (lang === 'hi') {
+    return [
+      'मैं SAVI हूँ — आपकी SpendWise AI असिस्टेंट। मैं ये कर सकती हूँ:',
+      '- पेज खोलना और UI बटन क्लिक करना (जैसे "Click on Add Transaction")।',
+      '- ट्रांज़ैक्शन बनाना, एडिट और डिलीट करना।',
+      '- रिकरिंग ट्रांज़ैक्शन मैनेज करना।',
+      '- खर्चों और बजट का विश्लेषण करना।',
+      '- सामान्य सवालों के जवाब देना।',
+    ].join('\n');
+  }
+  if (lang === 'hinglish') {
+    return [
+      'Main SAVI hoon — aapki SpendWise AI assistant. Yeh sab kar sakti hoon:',
+      '- Pages kholna aur UI buttons click karna (jaise "Click on Add Transaction").',
+      '- Transactions banana, edit aur delete karna.',
+      '- Recurring transactions manage karna.',
+      '- Kharchon aur budgets ka analysis karna.',
+      '- General sawaalon ke jawab dena.',
+    ].join('\n');
+  }
+  return [
+    "I'm SAVI, your SpendWise AI assistant. Here's what I can do:",
+    '- Open pages and click UI controls (e.g. "Click on Add Transaction").',
+    '- Create, edit and delete transactions.',
+    '- Manage your recurring transactions.',
+    '- Analyse your expenses and budgets.',
+    '- Answer general questions.',
+  ].join('\n');
+}
+
 function answerCategoryQuestion(userId, query) {
   const item = extractCategoryItem(query);
   if (!item) return null; // couldn't parse the item — let Gemini reason about it
@@ -2393,6 +2469,21 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
   const safeQuery = sanitizePromptText(userQuery, 500);
   if (!safeQuery) {
     return "Please ask a question — I'm here to help with finances or anything else!";
+  }
+
+  // ── Deterministic SAVI identity / capabilities ────────────────────────────
+  // "What is your name?" / "What can you do?" are answered from fixed,
+  // language-matched replies so SAVI's identity can never drift or be confused
+  // with the separate "Ask SpendWise AI" text chatbot. Anchored patterns mean a
+  // finance question that merely contains the words (e.g. "what can you do about
+  // my budget?") falls through to the normal routing chain.
+  const identityReply = buildIdentityReply(safeQuery);
+  if (identityReply) {
+    console.log('[AI Chat]', {
+      source: 'identity',
+      durationMs: Date.now() - started,
+    });
+    return identityReply;
   }
 
   // ── Deterministic undo / redo of the latest transaction mutation ───────────
