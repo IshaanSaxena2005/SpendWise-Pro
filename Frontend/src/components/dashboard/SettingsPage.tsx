@@ -1,10 +1,11 @@
 // SettingsPage component with simplified Delete Account flow
 import { useState, useEffect } from 'react';
-import { Bell, Database, AlertTriangle, Shield, Save, LogOut, Download, User as UserIcon, AlertCircle } from 'lucide-react';
+import { Bell, Database, AlertTriangle, Shield, Save, LogOut, Download, Mic, User as UserIcon, AlertCircle } from 'lucide-react';
 import { expenseAPI, budgetAPI, categoryAPI, type Transaction, type Budget, type Category } from '../../lib/api';
 import api from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { ProfilePhotoUploader } from './ProfilePhotoUploader';
+import { VoiceSettings } from './VoiceSettings';
 import { formatDate } from '../../lib/dateUtils';
 import { toCSV, downloadCSV } from '../../lib/csvExport';
 import { DEMO_EMAIL } from '../../lib/constants';
@@ -228,6 +229,7 @@ export function SettingsPage() {
   const tabs = [
     { id: 'general', label: 'General', icon: UserIcon },
     { id: 'notifications', label: 'Notifications', icon: Bell },
+    { id: 'voice', label: 'SAVI Voice', icon: Mic },
     { id: 'security', label: 'Security', icon: Shield },
     { id: 'data', label: 'Data Management', icon: Database },
   ];
@@ -367,6 +369,8 @@ export function SettingsPage() {
               </div>
             </div>
           )}
+          {/* SAVI Voice */}
+          {activeTab === 'voice' && <VoiceSettings />}
           {/* Security */}
           {activeTab === 'security' && (
             <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-6 md:p-8">

@@ -1,4 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  SAVI_PREVIEW_LANG,
+  SAVI_SAMPLE_SENTENCES,
+  getSavedSaviVoiceURI,
+  setSavedSaviVoiceURI,
+  subscribeSaviVoice,
+  toSaviVoiceOption,
+  type SaviPreviewLanguage,
+  type SaviVoiceOption,
+} from '../lib/saviVoice';
 
 /**
  * Browser-native text-to-speech (`speechSynthesis`) wrapper used by SAVI.
@@ -6,6 +16,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
  * Speech synthesis runs locally in the browser, so spoken replies cost nothing and
  * no audio leaves the device. The hook exposes a tiny, stable surface so the SAVI
  * component can swap in a cloud provider later without touching its own logic.
+ *
+ * It also owns voice discovery and selection: the browser's voice list loads
+ * asynchronously (`getVoices()` is often empty on first call, then `voiceschanged`
+ * fires), and the user-selected default voice is shared app-wide through the
+ * `saviVoice` store.
  */
 
 export interface UseSpeechSynthesisOptions {
@@ -16,7 +31,17 @@ export interface UseSpeechSynthesisOptions {
 export interface UseSpeechSynthesisResult {
   supported: boolean;
   speaking: boolean;
+  /** Every voice the browser currently reports (never a fabricated list). */
+  voices: SaviVoiceOption[];
+  /** True once the asynchronous voice list has been loaded at least once. */
+  voicesReady: boolean;
+  /** Currently saved default voice URI (`''` = automatic). */
+  selectedVoiceURI: string;
+  /** Save (`''` to reset) SAVI's default voice. */
+  selectVoice: (voiceURI: string) => void;
   speak: (text: string, lang?: string) => void;
+  /** Speak the shared sample sentence with a specific voice, for comparison. */
+  previewVoice: (voiceURI: string, language: SaviPreviewLanguage) => void;
   stop: () => void;
 }
 
@@ -37,6 +62,11 @@ export function toSpeechText(markdown: string): string {
     .trim();
 }
 
+/** Locale family (`en-IN` → `en`). */
+function languageFamily(lang: string): string {
+  return lang.toLowerCase().split(/[-_]/)[0];
+}
+
 export function useSpeechSynthesis(
   options: UseSpeechSynthesisOptions = {},
 ): UseSpeechSynthesisResult {
@@ -49,6 +79,10 @@ export function useSpeechSynthesis(
   );
 
   const [speaking, setSpeaking] = useState(false);
+  const [voices, setVoices] = useState<SaviVoiceOption[]>([]);
+  const [voicesReady, setVoicesReady] = useState(false);
+  const [selectedVoiceURI, setSelectedVoiceURI] = useState(() => getSavedSaviVoiceURI());
+
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const onEndRef = useRef(options.onEnd);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -71,7 +105,10 @@ export function useSpeechSynthesis(
   useEffect(() => {
     if (!supported) return;
     const loadVoices = () => {
-      voicesRef.current = window.speechSynthesis.getVoices();
+      const raw = window.speechSynthesis.getVoices();
+      voicesRef.current = raw;
+      setVoices(raw.map(toSaviVoiceOption));
+      setVoicesReady(true);
     };
     loadVoices();
     // Voice list is populated asynchronously in most browsers.
@@ -83,6 +120,9 @@ export function useSpeechSynthesis(
     };
   }, [supported, detachUtterance]);
 
+  // Follow the shared default-voice store (e.g. a change made in Settings).
+  useEffect(() => subscribeSaviVoice(setSelectedVoiceURI), []);
+
   const stop = useCallback(() => {
     if (!supported) return;
     detachUtterance();
@@ -90,8 +130,8 @@ export function useSpeechSynthesis(
     setSpeaking(false);
   }, [supported, detachUtterance]);
 
-  const speak = useCallback(
-    (text: string, lang = 'en-IN') => {
+  const speakWith = useCallback(
+    (text: string, lang: string, overrideVoiceURI?: string) => {
       if (!supported || !text.trim()) {
         onEndRef.current?.();
         return;
@@ -105,13 +145,29 @@ export function useSpeechSynthesis(
       utterance.rate = 1;
       utterance.pitch = 1;
 
-      const voices = voicesRef.current.length
+      const available = voicesRef.current.length
         ? voicesRef.current
         : window.speechSynthesis.getVoices();
-      const prefix = lang.split('-')[0].toLowerCase();
-      const voice =
-        voices.find((v) => v.lang.toLowerCase() === lang.toLowerCase()) ??
-        voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
+
+      // A preview always uses the requested voice. A normal reply prefers the
+      // saved default voice, but only when it speaks the reply's language —
+      // otherwise it falls back to a matching voice so Hindi isn't read by an
+      // English-only voice (and vice versa).
+      const requestedURI = overrideVoiceURI ?? getSavedSaviVoiceURI();
+      const requested = requestedURI
+        ? available.find((v) => v.voiceURI === requestedURI)
+        : undefined;
+
+      let voice: SpeechSynthesisVoice | undefined;
+      if (requested && (overrideVoiceURI || languageFamily(requested.lang) === languageFamily(lang))) {
+        voice = requested;
+      }
+      if (!voice) {
+        const prefix = languageFamily(lang);
+        voice =
+          available.find((v) => v.lang.toLowerCase() === lang.toLowerCase()) ??
+          available.find((v) => languageFamily(v.lang) === prefix);
+      }
       if (voice) utterance.voice = voice;
 
       utterance.onend = () => {
@@ -133,5 +189,41 @@ export function useSpeechSynthesis(
     [supported, detachUtterance],
   );
 
-  return useMemo(() => ({ supported, speaking, speak, stop }), [supported, speaking, speak, stop]);
+  const speak = useCallback(
+    (text: string, lang = 'en-IN') => speakWith(text, lang),
+    [speakWith],
+  );
+
+  const previewVoice = useCallback(
+    (voiceURI: string, language: SaviPreviewLanguage) =>
+      speakWith(SAVI_SAMPLE_SENTENCES[language], SAVI_PREVIEW_LANG[language], voiceURI),
+    [speakWith],
+  );
+
+  const selectVoice = useCallback((voiceURI: string) => setSavedSaviVoiceURI(voiceURI), []);
+
+  return useMemo(
+    () => ({
+      supported,
+      speaking,
+      voices,
+      voicesReady,
+      selectedVoiceURI,
+      selectVoice,
+      speak,
+      previewVoice,
+      stop,
+    }),
+    [
+      supported,
+      speaking,
+      voices,
+      voicesReady,
+      selectedVoiceURI,
+      selectVoice,
+      speak,
+      previewVoice,
+      stop,
+    ],
+  );
 }
