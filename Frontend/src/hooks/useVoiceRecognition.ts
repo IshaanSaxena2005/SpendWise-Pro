@@ -98,8 +98,12 @@ function normalizeRecognitionError(raw: string): RecognitionErrorCode {
 export interface UseVoiceRecognitionOptions {
   /** BCP-47 tag applied to the recogniser (e.g. `en-IN`, `hi-IN`). */
   lang?: string;
-  /** Called once per finalized utterance with the transcript. */
-  onFinalTranscript?: (transcript: string) => void;
+  /**
+   * Called once per finalized utterance. `confidence` is the recogniser's own
+   * 0–1 score (or `0` when the browser doesn't report one), so the caller can
+   * ask the user to repeat a low-confidence command instead of acting on it.
+   */
+  onFinalTranscript?: (transcript: string, confidence: number) => void;
   /** Called for real recognition failures (never for our own `abort()`). */
   onError?: (code: RecognitionErrorCode) => void;
 }
@@ -156,18 +160,23 @@ export function useVoiceRecognition(
     recognition.onresult = (event) => {
       let finalText = '';
       let interimText = '';
+      let finalConfidence = 0;
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const result = event.results[i];
         const alternative = result[0];
         if (!alternative) continue;
-        if (result.isFinal) finalText += alternative.transcript;
-        else interimText += alternative.transcript;
+        if (result.isFinal) {
+          finalText += alternative.transcript;
+          finalConfidence = alternative.confidence;
+        } else {
+          interimText += alternative.transcript;
+        }
       }
       if (interimText) setInterimTranscript(interimText);
       const trimmed = finalText.trim();
       if (trimmed) {
         setInterimTranscript('');
-        onFinalRef.current?.(trimmed);
+        onFinalRef.current?.(trimmed, finalConfidence);
       }
     };
 

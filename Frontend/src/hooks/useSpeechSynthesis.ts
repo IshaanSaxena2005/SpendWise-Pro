@@ -104,16 +104,40 @@ export function useSpeechSynthesis(
 
   useEffect(() => {
     if (!supported) return;
-    const loadVoices = () => {
-      const raw = window.speechSynthesis.getVoices();
+    let cancelled = false;
+
+    const apply = (raw: SpeechSynthesisVoice[]) => {
+      if (cancelled) return;
       voicesRef.current = raw;
       setVoices(raw.map(toSaviVoiceOption));
       setVoicesReady(true);
     };
+
+    const loadVoices = () => {
+      const raw = window.speechSynthesis.getVoices();
+      if (raw.length) apply(raw);
+    };
+
     loadVoices();
-    // Voice list is populated asynchronously in most browsers.
+
+    // The list is populated asynchronously in most browsers: `getVoices()` is
+    // often empty on the first call and `voiceschanged` may fire late (or not at
+    // all), so also poll briefly until it appears instead of showing an empty
+    // list. After ~3s we settle on whatever the browser reports (even if empty).
+    let attempts = 0;
+    const poll = window.setInterval(() => {
+      attempts += 1;
+      const raw = window.speechSynthesis.getVoices();
+      if (raw.length || attempts >= 12) {
+        window.clearInterval(poll);
+        apply(raw);
+      }
+    }, 250);
+
     window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
     return () => {
+      cancelled = true;
+      window.clearInterval(poll);
       window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
       detachUtterance();
       window.speechSynthesis.cancel();

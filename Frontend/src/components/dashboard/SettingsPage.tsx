@@ -1,5 +1,6 @@
 // SettingsPage component with simplified Delete Account flow
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Bell, Database, AlertTriangle, Shield, Save, LogOut, Download, Mic, User as UserIcon, AlertCircle } from 'lucide-react';
 import { expenseAPI, budgetAPI, categoryAPI, type Transaction, type Budget, type Category } from '../../lib/api';
 import api from '../../lib/api';
@@ -29,6 +30,9 @@ const defaultNotifications: NotificationPreferences = {
   aiForecasts: true,
   emailReports: false,
 };
+
+/** Tabs that can be deep-linked via `?tab=` (e.g. `/dashboard/settings?tab=voice`). */
+const SETTINGS_TABS = ['general', 'notifications', 'voice', 'security', 'data'];
 declare global { interface Window { JSZip?: JSZipConstructor; } }
 async function loadJSZip(): Promise<JSZipConstructor> {
   if (window.JSZip) return window.JSZip;
@@ -42,7 +46,14 @@ async function loadJSZip(): Promise<JSZipConstructor> {
 }
 
 export function SettingsPage() {
-  const [activeTab, setActiveTab] = useState('general');
+  // The `?tab=` query parameter is the single source of truth for the active
+  // tab, so a deep link (e.g. SAVI's "voice settings" shortcut) lands on the
+  // right tab even when the page is already mounted.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab');
+  const activeTab = requestedTab && SETTINGS_TABS.includes(requestedTab) ? requestedTab : 'general';
+  const setActiveTab = (tab: string) => setSearchParams({ tab }, { replace: true });
+
   const { user: currentUser, updateUser, logout } = useAuth();
   const [email] = useState(() => currentUser?.email ?? '');
   const [name, setName] = useState(() => {
@@ -415,7 +426,7 @@ export function SettingsPage() {
                 <h2 className="text-lg font-bold text-black mb-2">Data Management</h2>
                 <p className="text-sm text-black/50 mb-6">Export your data or generate comprehensive reports.</p>
                 <div className="flex gap-3">
-                  <button onClick={exportCSV} className="flex items-center gap-2 bg-black text-white text-sm font-semibold px-5 py-2.5 rounded-full hover:bg-gray-800 transition-colors shadow-sm">
+                  <button onClick={exportCSV} data-savi-action="export-csv" aria-label="Export CSV" className="flex items-center gap-2 bg-black text-white text-sm font-semibold px-5 py-2.5 rounded-full hover:bg-gray-800 transition-colors shadow-sm">
                     <Download className="w-4 h-4" /> Export CSV
                   </button>
                   <button onClick={exportZIP} className="flex items-center gap-2 bg-white border border-black/10 text-black text-sm font-semibold px-5 py-2.5 rounded-full hover:bg-black/5 transition-colors">

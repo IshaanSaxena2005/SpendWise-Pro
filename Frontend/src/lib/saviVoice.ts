@@ -63,6 +63,25 @@ export function voiceSupportsLanguage(lang: string, language: SaviPreviewLanguag
 }
 
 /**
+ * Light cosmetic cleanup of a recognised transcript for SAVI's live caption.
+ *
+ * Only spoken currency is reformatted ("100 rupees" → "₹100"). The recognised
+ * words themselves are kept verbatim, so a mis-hearing (e.g. "Singer" for
+ * "Zinger") stays immediately visible to the user — that visibility is the whole
+ * point of the caption.
+ */
+export function formatHeardCaption(transcript: string): string {
+  return transcript
+    .replace(/\b(?:rs\.?|inr)\s*(\d[\d,]*)/gi, '₹$1')
+    .replace(
+      /\b(\d[\d,]*)\s*(?:rupees|rupee|rupaye|rupaya|rupaiya|रुपये|रुपए|रुपया)\b/gi,
+      '₹$1',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
  * Known female TTS voice names across Apple, Google, Microsoft and common
  * Linux engines (including Indian English/Hindi voices).
  */

@@ -457,8 +457,8 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
         <div className="relative overflow-hidden bg-gradient-to-r from-violet-600 to-violet-800 p-4 flex items-center justify-between shrink-0 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.14),inset_0_-1px_0_0_rgba(0,0,0,0.06)]">
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[radial-gradient(130%_130%_at_0%_0%,rgba(255,255,255,0.22),transparent_58%)]" />
           <div className="relative flex items-center gap-3">
-            <div className="w-10 h-10 bg-white/15 rounded-2xl flex items-center justify-center backdrop-blur-sm overflow-hidden shrink-0 ring-1 ring-white/25 shadow-inner">
-              <img src="/chatbot.png" alt="SpendWise AI" className="w-full h-full object-cover rounded-2xl" />
+            <div className="w-10 h-10 bg-white/15 rounded-2xl flex items-center justify-center backdrop-blur-sm shrink-0 ring-1 ring-white/25 shadow-inner">
+              <Bot className="w-5 h-5 text-white" />
             </div>
             <div>
               <h3 className="font-bold text-white tracking-tight drop-shadow-sm">Ask SpendWise AI</h3>
@@ -479,7 +479,7 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
             <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div className={`flex gap-3 ${msg.searchData ? 'max-w-[95%]' : 'max-w-[85%]'} ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
                 <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${msg.role === 'user' ? 'bg-[#F5F5F5] border border-black/5 shadow-sm' : 'bg-violet-100 text-violet-600 overflow-hidden ring-1 ring-violet-200'}`}>
-                  {msg.role === 'user' ? <User className="w-4 h-4 text-black/50" /> : <img src="/chatbot.png" alt="SpendWise AI" className="w-full h-full object-cover rounded-full" />}
+                  {msg.role === 'user' ? <User className="w-4 h-4 text-black/50" /> : <Bot className="w-4 h-4" />}
                 </div>
                 <div className={`p-3 rounded-2xl text-sm ${msg.role === 'user' ? 'bg-gradient-to-br from-gray-900 to-black text-white rounded-tr-sm shadow-[0_4px_14px_-4px_rgba(0,0,0,0.45)]' : 'bg-white border border-black/5 text-black/80 rounded-tl-sm shadow-[0_2px_10px_-4px_rgba(0,0,0,0.14)]'}`}>
                   {msg.role === 'ai' ? (
@@ -524,8 +524,8 @@ export function AskSpendWiseAI({ position, onPositionChange }: AskSpendWiseAIPro
           {isTyping && (
             <div className="flex justify-start">
               <div className="flex gap-3 max-w-[85%] flex-row">
-                <div className="w-8 h-8 rounded-full bg-violet-100 text-violet-600 flex items-center justify-center shrink-0 overflow-hidden ring-1 ring-violet-200">
-                  <img src="/chatbot.png" alt="SpendWise AI" className="w-full h-full object-cover rounded-full" />
+                <div className="w-8 h-8 rounded-full bg-violet-100 text-violet-600 flex items-center justify-center shrink-0 ring-1 ring-violet-200">
+                  <Bot className="w-4 h-4" />
                 </div>
                 <div className="p-4 rounded-2xl bg-white border border-black/5 rounded-tl-sm shadow-[0_2px_10px_-4px_rgba(0,0,0,0.14)] flex items-center gap-1">
                   <span className="w-1.5 h-1.5 bg-violet-400 rounded-full animate-bounce"></span>

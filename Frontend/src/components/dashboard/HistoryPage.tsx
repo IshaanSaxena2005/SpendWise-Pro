@@ -266,6 +266,7 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
                             type="button"
                             onClick={(e) => onEdit(t, (e.currentTarget.closest('tr') as HTMLTableRowElement | null)?.getBoundingClientRect() ?? null)}
                             disabled={isDemoUser}
+                            data-savi-action="edit-transaction"
                             className="p-2.5 text-black/50 hover:text-black hover:bg-black/5 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 disabled:opacity-30 disabled:cursor-not-allowed"
                             title="Edit"
                             aria-label="Edit transaction"
@@ -1029,6 +1030,8 @@ export function HistoryPage() {
           <button
             onClick={handleExportCSV}
             disabled={monthlyHistoryRows.length === 0}
+            data-savi-action="export-csv"
+            aria-label="Export CSV"
             className="flex items-center gap-2 bg-violet-600 hover:bg-violet-700 text-white font-semibold text-xs rounded-xl px-4 py-2.5 shadow-md shadow-violet-600/10 hover:shadow-lg transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
           >
             <Download className="w-3.5 h-3.5" />

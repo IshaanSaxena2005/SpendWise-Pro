@@ -655,6 +655,8 @@ export function GoalsPage() {
         {!isDemo && (
           <button
             onClick={() => setShowAddModal(true)}
+            data-savi-action="new-goal"
+            aria-label="New Goal"
             className="flex items-center gap-2 bg-black text-white text-sm font-semibold px-5 py-2.5 rounded-full hover:bg-gray-900 transition-colors shadow-sm hover:shadow-md">
             <Plus className="w-4 h-4" />
             <span>New Goal</span>

@@ -272,6 +272,8 @@ export function ExpensesPage() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => setRecurringModalOpen(true)}
+            data-savi-action="manage-recurring"
+            aria-label="Manage Recurring"
             className={BUTTON_VARIANTS.secondary}
           >
             <Repeat2 className="w-4 h-4" /> Manage Recurring
@@ -410,6 +412,8 @@ export function ExpensesPage() {
           </div>
           <button
             onClick={exportCSV}
+            data-savi-action="export-csv"
+            aria-label="Export CSV"
             className={`group ${BUTTON_VARIANTS.ghost}`}
           >
             <Download className="w-4 h-4 transition-transform group-hover:-translate-y-0.5" /> Export CSV
@@ -646,6 +650,7 @@ export function ExpensesPage() {
                           <button
                             onClick={(e) => handleEdit(t, e)}
                             disabled={isDemoUser}
+                            data-savi-action="edit-transaction"
                             aria-label="Edit transaction"
                             className="p-2.5 text-black/60 hover:text-black hover:bg-black/5 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
                           >

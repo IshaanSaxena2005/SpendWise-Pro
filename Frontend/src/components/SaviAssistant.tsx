@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Languages, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
+import { Languages, Loader2, Mic, MicOff, Settings2, Square, X } from 'lucide-react';
 import { aiAPI } from '../lib/api';
 import { notifyFinanceDataChanged } from '../lib/financeEvents';
 import { matchVoiceNavigation } from '../lib/voiceNavigation';
+import {
+  findUiActionElement,
+  matchUiAction,
+  waitForUiActionElement,
+  type UiActionMatch,
+} from '../lib/uiActions';
+import { formatHeardCaption } from '../lib/saviVoice';
 import { useVoiceRecognition } from '../hooks/useVoiceRecognition';
 import type { RecognitionErrorCode } from '../hooks/useVoiceRecognition';
 import { useSpeechSynthesis, toSpeechText } from '../hooks/useSpeechSynthesis';
@@ -81,12 +88,21 @@ const SAVI_ANIMATION = '/SAVI Chatbot.mp4';
 
 const PHASE_LABEL: Record<SaviPhase, string> = {
   inactive: '',
-  idle: 'Tap the microphone to speak',
+  idle: '',
   listening: 'Listening…',
   processing: 'Thinking…',
   speaking: 'Speaking…',
   muted: 'Microphone muted',
 };
+
+/** Shown the moment SAVI starts listening — before any speech has arrived. */
+const ACTIVATION_CAPTION = "I'm listening. Speak your command.";
+
+/**
+ * Below this recogniser confidence (0–1) SAVI asks for a repeat instead of
+ * acting. Browsers that don't report a confidence send `0`, which never trips it.
+ */
+const LOW_CONFIDENCE_THRESHOLD = 0.6;
 
 const RECOGNITION_ERROR_MESSAGE: Record<RecognitionErrorCode, string> = {
   'not-allowed': 'Microphone access was blocked. Allow it in your browser settings, then tap the mic.',
@@ -104,6 +120,20 @@ function navigationReply(label: string, language: SaviLanguage): string {
   return `Opening ${label}.`;
 }
 
+/** Spoken when the requested control isn't on the current page. */
+function uiActionUnavailableReply(label: string, language: SaviLanguage): string {
+  if (language === 'hi') return `इस पेज पर ${label} उपलब्ध नहीं है।`;
+  if (language === 'hinglish') return `Is page par ${label} available nahi hai.`;
+  return `${label} isn't available on this page.`;
+}
+
+/** Ask for a repeat when the recogniser wasn't confident enough to act. */
+function repeatReply(language: SaviLanguage): string {
+  if (language === 'hi') return 'मुझे ठीक से सुनाई नहीं दिया — कृपया दोबारा बोलिए।';
+  if (language === 'hinglish') return 'Theek se sunai nahi diya — dobara boliye.';
+  return "I'm not sure I heard that correctly. Please say it again.";
+}
+
 /** BCP-47 tag for speech synthesis (auto-detects Devanagari responses). */
 function speechLangFor(language: SaviLanguage, text: string): string {
   if (language === 'hi') return 'hi-IN';
@@ -119,6 +149,9 @@ export function SaviAssistant() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [language, setLanguage] = useState<SaviLanguage>('auto');
   const [recognitionError, setRecognitionError] = useState<RecognitionErrorCode | null>(null);
+  // Last final transcript, held briefly so the user can see exactly what SAVI
+  // heard (and spot a mis-hearing) before the caption clears for the next turn.
+  const [lastHeard, setLastHeard] = useState('');
 
   const historyRef = useRef<Array<{ role: 'user' | 'ai'; content: string }>>([]);
   const pendingRef = useRef<{ text: string; idempotencyKey: string } | null>(null);
@@ -147,6 +180,38 @@ export function SaviAssistant() {
     [speakText, language],
   );
 
+  // Operate the real UI for a spoken click command ("click on Add Transaction").
+  // Resolves the control (stable `data-savi-action` first, then accessible name),
+  // navigates to the page that owns it when it isn't on screen, and then clicks
+  // it exactly like a user would — never creating or mutating any data.
+  const runUiAction = useCallback(
+    async (action: UiActionMatch) => {
+      processingRef.current = true;
+      setIsProcessing(true);
+      try {
+        let element = findUiActionElement(action);
+        if (!element && action.fallbackRoute && window.location.pathname !== action.fallbackRoute) {
+          navigate(action.fallbackRoute);
+          element = await waitForUiActionElement(action);
+        }
+        if (element) {
+          element.click();
+          const reply = navigationReply(action.label, language);
+          pushHistory('ai', reply);
+          speakReply(reply);
+          return;
+        }
+        const reply = uiActionUnavailableReply(action.label, language);
+        pushHistory('ai', reply);
+        speakReply(reply);
+      } finally {
+        processingRef.current = false;
+        setIsProcessing(false);
+      }
+    },
+    [language, navigate, pushHistory, speakReply],
+  );
+
   const handleSubmit = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
@@ -157,6 +222,15 @@ export function SaviAssistant() {
       stopSpeech();
       abortRecognitionRef.current();
       setRecognitionError(null);
+
+      // 0) Spoken UI actions come FIRST: "click on Add Transaction" must press the
+      //    button, never be misread as a request to create a transaction.
+      const uiAction = matchUiAction(text);
+      if (uiAction) {
+        pushHistory('user', text);
+        await runUiAction(uiAction);
+        return;
+      }
 
       // 1) Pure navigation → move between existing routes while staying active.
       const nav = matchVoiceNavigation(text);
@@ -204,13 +278,24 @@ export function SaviAssistant() {
         setIsProcessing(false);
       }
     },
-    [language, navigate, pushHistory, speakReply, stopSpeech],
+    [language, navigate, pushHistory, runUiAction, speakReply, stopSpeech],
   );
 
   const recognition = useVoiceRecognition({
     lang: RECOGNITION_LANG[language],
-    onFinalTranscript: (transcript) => {
+    onFinalTranscript: (transcript, confidence) => {
       silentTurnsRef.current = 0;
+      // Show exactly what was recognised — this is how a mis-hearing (e.g.
+      // "Singer" for "Zinger") becomes immediately visible to the user.
+      setLastHeard(formatHeardCaption(transcript));
+      // Too unsure to act? Ask for a repeat instead of running the wrong thing.
+      if (confidence > 0 && confidence < LOW_CONFIDENCE_THRESHOLD) {
+        pushHistory('user', transcript);
+        const reply = repeatReply(language);
+        pushHistory('ai', reply);
+        speakReply(reply);
+        return;
+      }
       void handleSubmit(transcript);
     },
     onError: (code) => {
@@ -252,6 +337,12 @@ export function SaviAssistant() {
     const timer = window.setTimeout(() => startRecognitionRef.current(), 250);
     return () => window.clearTimeout(timer);
   }, [open, muted, recognition.listening, recognition.supported, speaking, isProcessing]);
+
+  // Clear the held caption the moment a fresh turn starts listening, so the
+  // previous command never lingers over the next one.
+  useEffect(() => {
+    if (recognition.listening) setLastHeard('');
+  }, [recognition.listening]);
 
   // ── Controls ───────────────────────────────────────────────────────────────
   const handleOpen = useCallback(() => {
@@ -351,14 +442,19 @@ export function SaviAssistant() {
   const statusLabel =
     phase === 'idle' && !recognition.supported ? 'Voice unavailable' : PHASE_LABEL[phase];
 
-  const phaseHint =
-    phase === 'listening'
-      ? "I'm ready — speak your next command."
-      : phase === 'speaking'
-        ? 'Tap the red button to stop me.'
-        : phase === 'idle' && recognition.supported && !muted
-          ? 'Tap the mic to start talking.'
-          : '';
+  // Live speech-recognition caption. It prefers the interim words while the user
+  // is still speaking, then holds the final sentence through processing/speaking.
+  const liveHeard = recognition.interimTranscript.trim()
+    ? formatHeardCaption(recognition.interimTranscript)
+    : '';
+  const captionText =
+    liveHeard ||
+    lastHeard ||
+    (phase === 'listening'
+      ? ACTIVATION_CAPTION
+      : phase === 'idle' && recognition.supported && !muted
+        ? 'Tap the mic to start listening.'
+        : '');
 
   return (
     <>
@@ -432,7 +528,19 @@ export function SaviAssistant() {
             >
               {statusLabel}
             </p>
-            {phaseHint && <p className="mt-1 text-xs text-black/45">{phaseHint}</p>}
+            {/* Live speech-recognition caption — the only text SAVI shows. It is
+                not chat: no bubbles, history, input or send button. The opacity
+                transition gives a smooth swap between interim and final text. */}
+            <div className="mt-2 flex min-h-[1.5rem] max-w-sm items-center justify-center px-1">
+              <p
+                aria-live="polite"
+                className={`text-sm font-medium tracking-tight text-violet-600 transition-opacity duration-300 ${
+                  captionText ? 'opacity-100' : 'opacity-0'
+                }`}
+              >
+                {captionText || '\u00A0'}
+              </p>
+            </div>
 
             {phase === 'speaking' && (
               <div className="mt-3 flex items-end gap-1 h-6" aria-hidden="true">
@@ -524,6 +632,16 @@ export function SaviAssistant() {
               ) : (
                 <Mic className="w-6 h-6" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/dashboard/settings?tab=voice')}
+              aria-label="Open SAVI voice settings"
+              title="SAVI voice settings"
+              className="flex items-center justify-center w-10 h-10 rounded-full bg-violet-50 text-violet-700 ring-1 ring-violet-200 hover:bg-violet-100 transition-colors"
+            >
+              <Settings2 className="w-5 h-5" />
             </button>
 
             <button

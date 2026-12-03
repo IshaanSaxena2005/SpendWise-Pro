@@ -334,6 +334,8 @@ export function DashboardLayout() {
             {!isProfileOrSettings && !isDemoUser && (
               <button
                 onClick={() => setModalOpen(true)}
+                data-savi-action="add-transaction"
+                aria-label="Add Transaction"
                 className={`flex items-center gap-1.5 px-4 py-2 ${BUTTON_VARIANTS.primary}`}
               >
                 <Plus className="w-4 h-4" />
@@ -346,6 +348,8 @@ export function DashboardLayout() {
               <button
                 ref={bellRef}
                 onClick={handleOpenNotif}
+                data-savi-action="notifications"
+                aria-label="Notifications"
                 className="relative p-2 text-black/50 hover:text-black hover:bg-black/5 rounded-full transition-colors"
               >
                 <Bell className="w-5 h-5" />
