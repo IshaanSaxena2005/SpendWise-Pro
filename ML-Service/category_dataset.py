@@ -65,6 +65,8 @@ FOOD_RAW = [
     "vegetables", "fruits", "apple", "banana", "orange", "grapes", "watermelon",
     "milk", "dahi", "curd", "butter", "ghee", "cheese slice", "paneer block",
     "chocolates", "cadbury", "kitkat", "munch", "perk", "lays", "kurkure", "bingo",
+    "chips", "potato chips", "lays chips", "kurkure chips", "namkeen", "bhujia",
+    "potato wafers", "wafers", "mixture namkeen", "peanuts", "salted peanuts",
     "icecream", "ice cream", "amul ice cream", "kwality walls", "vadilal",
     "noodles", "maggi", "yippee", "pasta", "soup", "oats", "cornflakes",
     "biryani house", "paradise biryani", "bawarchi", "absolute barbecue", "barbeque nation",
@@ -80,6 +82,14 @@ FOOD_RAW = [
     "UPI CCD SOHNA ROAD", "UPI-BIGBASKET-4821", "PAYTM ZOMATO FOOD",
     "IMPS PIZZA HUT 599", "Swiggy Instamart grocery",
     "Biryani paid 320", "INR 499 Zomato dinner", "Groceries - BigBasket 1250",
+    # food-delivery order phrasing — the bare token "order" is otherwise
+    # ambiguous (also used by Shopping), so the model needs strong food-context
+    # co-occurrence to disambiguate delivery-style descriptions.
+    "swiggy order", "swigy order", "swiggy order 420", "zomato order",
+    "food order", "online food order", "swiggy food order", "zomato food order",
+    "swiggy order biryani", "zomato order dinner", "swiggy order 250",
+    "zomato order 480", "UPI SWIGGY ORDER", "ORDER SWIGGY 349",
+    "swiggy order delivered", "zomato order delivered 380",
 ]
 
 SHOPPING_RAW = [
@@ -170,7 +180,6 @@ TRAVEL_RAW = [
     "redbus", "abhi bus", "makemytrip", "goibibo", "yatra", "cleartrip", "expedia",
     "hotel booking", "hotel", "resort", "stay", "oyo", "treebo", "fab hotels",
     "trivago", "booking.com", "agoda", "airbnb",
-    "fuel", "petrol", "diesel", "cn g",
     "highway toll", "toll tax", "toll plaza", "fastag", "fast tag recharge",
     "parking", "parking charges", "valet parking",
     "visa fees", "passport fees", "travel insurance",
@@ -180,7 +189,7 @@ TRAVEL_RAW = [
     "helicopter ride", "ferry", "boat ride", "cruise",
     # typos
     "uberr", "oola", "taxi ridee", "fligt", "air tikcket",
-    "train tiket", "metr0", "hotal", "petroll", "tol tax",
+    "train tiket", "metr0", "hotal", "tol tax",
     # payment style
     "UPI-UBER-242", "UPI-OLA-812", "POS INDIRA GANDHI INT 4500",
     "IRCTC 3A ticket 1290", "UPI-OYO room 2499", "MakeMyTrip flight 9850",

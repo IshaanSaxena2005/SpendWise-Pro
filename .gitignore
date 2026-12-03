@@ -31,6 +31,9 @@ __pycache__/
 *.pyc
 .venv/
 
+# ML-Service: previous-model backups are local rollback only — never commit
+ML-Service/artifacts/previous/
+
 # Phase 3: curated ML training exports are user-derived — NEVER commit
 Backend/scripts/curated_ml_training_data.json
 ML-Service/_curated_tmp.json
