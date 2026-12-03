@@ -258,3 +258,64 @@ html, body {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* ── SAVI — global voice assistant ───────────────────────────────
+   Purely decorative: glow, breathing logo, expanding rings, waveform and the
+   processing spinner. Every animation is disabled by the reduced-motion guard
+   at the bottom of this block. */
+
+@keyframes savi-glow-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.55), 0 14px 34px -10px rgba(76, 29, 149, 0.55); }
+  70%      { box-shadow: 0 0 0 16px rgba(139, 92, 246, 0), 0 14px 34px -10px rgba(76, 29, 149, 0.55); }
+}
+.savi-glow-pulse { animation: savi-glow-pulse 2.8s cubic-bezier(0.33, 0, 0.2, 1) infinite; }
+
+@keyframes savi-breathe {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.045); }
+}
+.savi-breathe { animation: savi-breathe 3.6s ease-in-out infinite; }
+
+@keyframes savi-ring-expand {
+  0%   { transform: scale(0.72); opacity: 0.65; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+.savi-ring { animation: savi-ring-expand 2.4s cubic-bezier(0.33, 0, 0.2, 1) infinite; }
+.savi-ring-delay-1 { animation-delay: 0.8s; }
+.savi-ring-delay-2 { animation-delay: 1.6s; }
+
+@keyframes savi-wave {
+  0%, 100% { transform: scaleY(0.25); }
+  50%      { transform: scaleY(1); }
+}
+.savi-wave-bar {
+  transform-origin: center;
+  animation: savi-wave 900ms ease-in-out infinite;
+}
+.savi-wave-bar:nth-child(2) { animation-delay: 110ms; }
+.savi-wave-bar:nth-child(3) { animation-delay: 220ms; }
+.savi-wave-bar:nth-child(4) { animation-delay: 330ms; }
+.savi-wave-bar:nth-child(5) { animation-delay: 440ms; }
+.savi-wave-bar:nth-child(6) { animation-delay: 550ms; }
+.savi-wave-bar:nth-child(7) { animation-delay: 660ms; }
+
+@keyframes savi-spin { to { transform: rotate(360deg); } }
+.savi-spin { animation: savi-spin 1s linear infinite; }
+
+@keyframes savi-panel-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.92); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.savi-panel-in { animation: savi-panel-in 280ms cubic-bezier(0.33, 0, 0.2, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .savi-glow-pulse,
+  .savi-breathe,
+  .savi-ring,
+  .savi-wave-bar,
+  .savi-spin,
+  .savi-panel-in {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

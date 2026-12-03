@@ -29,6 +29,9 @@ import { AuthModal }         from './components/AuthModal';
 import { DashboardLayout }   from './components/dashboard/DashboardLayout';
 import { ProtectedRoute }    from './components/ProtectedRoute';
 
+// Global voice assistant (mounted at app level so it survives route changes)
+import { SaviAssistant }     from './components/SaviAssistant';
+
 // Dashboard pages
 import { DashboardOverview } from './components/dashboard/DashboardOverview';
 import { ExpensesPage } from './components/dashboard/ExpensesPage';
@@ -171,6 +174,8 @@ function LandingPage() {
 
 // ─── App Router ──────────────────────────────────────────────────────────────
 function App() {
+  const { isAuthenticated, isLoading } = useAuth();
+
   return (
     <Router>
       <AnalyticsTracker />
@@ -201,6 +206,10 @@ function App() {
           <Route path="settings"         element={<SettingsPage />} />
         </Route>
       </Routes>
+
+      {/* Global voice assistant — outside <Routes> so the voice session is not
+          reset when navigating between dashboard pages. Signed-in users only. */}
+      {!isLoading && isAuthenticated && <SaviAssistant />}
     </Router>
   );
 }
