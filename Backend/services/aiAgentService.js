@@ -592,7 +592,7 @@ const AI_TOOLS = [
             },
             search_expense_date: {
               type: 'STRING',
-              description: 'Original date or date keyword (e.g. "yesterday", "2026-11-28").',
+              description: 'Original date of the transaction to find: YYYY-MM-DD, or a relative keyword such as "today" or "yesterday" (resolved server-side in Asia/Kolkata).',
             },
             new_amount: {
               type: 'NUMBER',
@@ -604,7 +604,7 @@ const AI_TOOLS = [
             },
             new_description: {
               type: 'STRING',
-              description: 'The new description or note.',
+              description: 'The new description or note. A transaction\'s name, title, description and note are all this same single field — when the user renames a transaction ("edit Zinger today name to Zinger+Fried Ch"), pass the new text here.',
             },
             new_expense_date: {
               type: 'STRING',

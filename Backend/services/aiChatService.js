@@ -91,6 +91,28 @@ function mutationNotExecutedReply(query) {
   return "I haven't made that change yet. Please rephrase it clearly — for example, \"update my last transaction to ₹200\" or \"delete the Zinger transaction\" — and I'll apply it.";
 }
 
+// Unexpected tool-path exception (for example the database is unreachable).
+// The reply must state the ACTUAL failure — "the change was not saved because
+// the database is unavailable" — never a capability excuse like "I can't edit
+// transactions", and never raw SQL/stack/provider internals. Known service
+// failures (not found, ambiguous, validation, persistence mismatch) never reach
+// here: those return their own real messages from the tool result.
+function mutationFailureReply(query, err) {
+  const code = err && typeof err.code === 'string' ? err.code : '';
+  const isInfraFailure = /^(ER_|ECONN|ETIMEDOUT|ENOTFOUND|EPIPE|PROTOCOL)/.test(code);
+  if (isInfraFailure) {
+    const lang = detectChatLanguage(query);
+    if (lang === 'hinglish') {
+      return 'Database se connection nahi ho paya — change save nahi hua. Thodi der baad dobara try karein.';
+    }
+    if (lang === 'hi') {
+      return 'डेटाबेस से कनेक्शन नहीं हो पाया — बदलाव सेव नहीं हुआ। कृपया थोड़ी देर बाद फिर कोशिश करें।';
+    }
+    return "I couldn't reach the database, so the change was not saved. Please try again in a moment.";
+  }
+  return mutationNotExecutedReply(query);
+}
+
 // A tool-turn prose reply that sounds like a completed write. When no function
 // call was made nothing was written, so such a reply must never reach the user.
 const PROSE_WRITE_CLAIM_RE =
@@ -1462,6 +1484,7 @@ You handle BOTH financial questions AND general conversation naturally.
 - Use ₹ and Indian digit grouping for money (e.g. ₹4,200). Never use $.
 - Be warm, friendly, and conversational — not robotic.
 - Use Markdown formatting for readability (bold, short lists).
+- SpendWise DOES support creating, editing and deleting transactions — those requests are handled by the app itself. Never tell the user you are read-only, have view-only access, or cannot edit transactions. If a request to change a transaction reaches you, ask the user to restate it briefly (e.g. "edit Zinger today name to <new name>") instead of refusing — and never claim you performed a change yourself.
 
 ## GENERAL QUESTIONS ARE FIRST-CLASS
 Most questions are NOT about money. Definitions ("what is compound interest"), explanations ("what does API mean"), recipes, jokes, study help, coding, small talk and casual chat must be answered normally and helpfully. Do NOT force them into a finance answer, do NOT turn them into a spending lecture, and do NOT volunteer the user's financials unless the user explicitly ties their question to their own spending.
@@ -1700,9 +1723,23 @@ const MUTATION_OBJECT_RE =
 
 // Edit verbs (imperative + Hinglish), with the target in the same clause.
 // Accepts both orders: "edit my last transaction" / "my last transaction, edit it".
+// `rename` covers "Rename my Zinger transaction to ...", where the verb list
+// used to miss it and the request fell to the tool-less general model, which
+// then claimed it could not edit transactions at all.
+const TRANSACTION_EDIT_VERBS = 'change|update|edit|modify|correct|rename|badal|badlo';
+
+// Field words a rename request can name explicitly. SpendWise stores a
+// transaction's name/title in its single `note` column, so "edit zinger today
+// name to Zinger+Fried Ch" is an edit of the description — even though the
+// sentence contains no transaction noun and no amount, it must still reach the
+// edit tool. Word-bounded so "filename"/"titles" never match, and deliberately
+// edit-only (NOT added to MUTATION_OBJECT_RE) so a delete command can never
+// key off "name"/"title" alone.
+const TRANSACTION_EDIT_FIELD_RE = '\\b(?:name|title|label)\\b';
+
 const TRANSACTION_EDIT_RE = new RegExp(
-  `(?:\\b(?:change|update|edit|modify|correct|badal|badlo)\\b[^.?!]*${MUTATION_OBJECT_RE}` +
-    `|${MUTATION_OBJECT_RE}[^.?!]*\\b(?:change|update|edit|modify|correct|badal|badlo)\\b` +
+  `(?:\\b(?:${TRANSACTION_EDIT_VERBS})\\b[^.?!]*(?:${MUTATION_OBJECT_RE}|${TRANSACTION_EDIT_FIELD_RE})` +
+    `|(?:${MUTATION_OBJECT_RE}|${TRANSACTION_EDIT_FIELD_RE})[^.?!]*\\b(?:${TRANSACTION_EDIT_VERBS})\\b` +
     `|\\bkaro\\s+\\d+\\b)`,
   'i'
 );
@@ -2192,7 +2229,7 @@ User's categories: ${userCategories || 'Food, Shopping, Bills, Travel, Entertain
 ## YOUR JOB
 - When the user REPORTS a new transaction they spent or earned money on, call the create_expense function.
 - When the user ASKS to view, search, filter, list, or analyse their past transactions or category spending/income (e.g. "show food expenses", "kitna kharcha hua", "petrol expenses", "transactions above 500", "highest spending category", "compare food spending"), call the search_transactions function.
-- When the user wants to EDIT or UPDATE an existing transaction (e.g. "change my 500 food expense to 600", "change yesterday's petrol category to Travel", "update last transaction note"), call the edit_transaction function.
+- When the user wants to EDIT or UPDATE an existing transaction (e.g. "change my 500 food expense to 600", "change yesterday's petrol category to Travel", "update last transaction note"), call the edit_transaction function. Renaming counts as an edit: "edit zinger today name to Zinger+Fried Ch" or "rename my Zinger transaction to ..." means find the row (search_description: "zinger", search_expense_date: "today") and pass the new text as new_description — a transaction's name, title, description and note are all the same single field.
 - If your previous reply asked the user to disambiguate which transaction to edit or delete, treat their short reply (a date like "today", an ID, an amount, or a description) as the answer and call the tool again with that extra criterion — never answer such a follow-up with plain text.
 - When the user wants to DELETE or REMOVE a transaction (e.g. "delete my 500 pizza expense", "delete last transaction", "remove KFC"), call the delete_transaction function. The deletion is applied IMMEDIATELY and stays reversible — never ask the user to confirm.
 - If the user says "undo" or "redo" (e.g. "undo", "redo", "wapas kar do", "dobara apply karo"), do NOT call a function and do NOT answer — this is handled elsewhere.
@@ -2619,7 +2656,7 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
       return mutationNotExecutedReply(safeQuery);
     } catch (err) {
       console.error('[AI Chat] mutation tool-call path failed:', err.message);
-      return mutationNotExecutedReply(safeQuery);
+      return mutationFailureReply(safeQuery, err);
     }
   }
 

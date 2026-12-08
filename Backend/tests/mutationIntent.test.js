@@ -110,3 +110,53 @@ test('mutation intent does not claim expense-creation or search queries', () => 
   assert.equal(isTransactionSearchIntent('show my recurring expenses'), false);
   assert.equal(isTransactionMutationIntent('show my recurring expenses'), true);
 });
+
+// ── Group 4: natural-language EDIT commands (production "edit zinger today
+// name to Zinger+Fried Ch" failure) ─────────────────────────────────────────
+//
+// These phrasings contain no transaction noun and no amount ("name"/"title"
+// are the only target), so they missed every branch of TRANSACTION_EDIT_RE and
+// fell to the tool-less general model — which then claimed it could not edit
+// transactions through chat at all. They must reach the edit tool path.
+
+const EDIT_COMMAND_CASES = [
+  ['edit zinger today name to Zinger+Fried Ch', 'the exact production utterance'],
+  ['Edit Zinger today name to Zinger+Fried Ch.', 'the production utterance with capitalisation + period'],
+  ['Change Zinger description to Fried Chicken.', 'field word "description" with the change verb'],
+  ['Rename my Zinger transaction to Zinger+Fried Ch', 'rename verb with a transaction noun'],
+  ['Rename my Zinger transaction to Zinger+Fried Ch.', 'same, with a trailing period'],
+  ['rename my zinger transaction to zingerfried ch', 'lowercase rename command'],
+  ['update the zinger title to Zinger+Fried Ch', 'field word "title" with the update verb'],
+  ['edit my zinger name to Zinger+Fried Ch', 'field word "name" with the edit verb'],
+];
+
+for (const [q, why] of EDIT_COMMAND_CASES) {
+  test(`edit command routes to the tool path: ${JSON.stringify(q)} (${why})`, () => {
+    assert.equal(
+      isTransactionMutationIntent(q),
+      true,
+      `"${q}" is a genuine edit command and must reach edit_transaction`
+    );
+  });
+}
+
+// General questions must never be dragged into the edit workflow by the wider
+// field-word coverage — the question openers and the verb requirement guard them.
+const NON_EDIT_GENERAL_CASES = [
+  ['What is the name of this category?', 'question opener'],
+  ['how do I change my display name?', 'question opener despite change + name'],
+  ['Can you explain the title of this fund?', 'no edit verb in the sentence'],
+  ['Who renamed the rupee symbol?', 'question opener despite rename'],
+  ['Tell me the title of my budget.', 'question opener'],
+  ['edit the filename of this report', 'word-bounded field words — "name" inside "filename" must not match'],
+];
+
+for (const [q, why] of NON_EDIT_GENERAL_CASES) {
+  test(`general question stays off the edit path: ${JSON.stringify(q)} (${why})`, () => {
+    assert.equal(
+      isTransactionMutationIntent(q),
+      false,
+      `"${q}" must not be routed into the transaction mutation workflow`
+    );
+  });
+}

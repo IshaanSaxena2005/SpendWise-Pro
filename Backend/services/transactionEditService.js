@@ -9,6 +9,40 @@ function getAgentHelpers() {
   return require('./aiAgentService');
 }
 
+// Resolve a SEARCH date criterion to a strict YYYY-MM-DD string using the
+// application's existing IST date handling (resolveExpenseDate → getIstDate).
+// The tool schema advertises relative keywords ("today", "yesterday"), but
+// comparing a DATE column to a keyword raises ER_WRONG_VALUE ("Incorrect DATE
+// value: 'today'") and kills the whole edit — so keywords are resolved here,
+// before SQL. Only known formats/keywords are accepted: resolveExpenseDate
+// defaults unknown text to today, which for a SEARCH would silently target the
+// wrong day, so unknown input is rejected with a clear message instead.
+function resolveSearchDate(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return { date: null, invalid: false };
+
+  // ISO date, with an optional time suffix — validated, never passed through blind.
+  if (/^\d{4}-\d{2}-\d{2}/.test(value)) {
+    const date = value.slice(0, 10);
+    const [y, m, d] = date.split('-').map(Number);
+    const daysInMonth = new Date(y, m, 0).getDate();
+    if (m >= 1 && m <= 12 && d >= 1 && d <= daysInMonth) return { date, invalid: false };
+    return { date: null, invalid: true };
+  }
+
+  // Relative keywords and DD-MM-YYYY go through the shared IST resolver.
+  const looksLikeKeyword =
+    /\b(?:today|yesterday|day before yesterday|aaj|kal|parso|parson)\b|आज|कल|परसों/i.test(value);
+  const looksLikeDmy = /^\d{1,2}[-/]\d{1,2}[-/]\d{4}$/.test(value);
+  if (looksLikeKeyword || looksLikeDmy) {
+    const { resolveExpenseDate } = getAgentHelpers();
+    const resolved = resolveExpenseDate(value, '');
+    if (resolved.date) return { date: resolved.date, invalid: false };
+  }
+
+  return { date: null, invalid: true };
+}
+
 /**
  * Phase D: Transaction Identification & Resolution
  * Accurately finds an existing transaction for a user given flexible search/matching criteria:
@@ -124,8 +158,15 @@ async function identifyTransaction(userId, criteria = {}) {
   }
 
   if (expense_date && typeof expense_date === 'string') {
+    const resolvedDate = resolveSearchDate(expense_date);
+    if (!resolvedDate.date) {
+      return {
+        status: 'not_found',
+        message: `Could not understand the date "${expense_date}" — please use a date like 2026-12-08, "today", or "yesterday".`,
+      };
+    }
     whereClauses.push('e.expense_date = ?');
-    params.push(expense_date.split('T')[0]);
+    params.push(resolvedDate.date);
   }
 
   if (category_name && typeof category_name === 'string' && category_name.trim()) {
