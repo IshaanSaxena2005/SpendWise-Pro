@@ -1,12 +1,11 @@
 // SettingsPage component with simplified Delete Account flow
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Bell, Database, AlertTriangle, Shield, Save, LogOut, Download, Mic, User as UserIcon, AlertCircle } from 'lucide-react';
+import { Bell, Database, AlertTriangle, Shield, Save, LogOut, Download, User as UserIcon, AlertCircle } from 'lucide-react';
 import { expenseAPI, budgetAPI, categoryAPI, type Transaction, type Budget, type Category } from '../../lib/api';
 import api from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { ProfilePhotoUploader } from './ProfilePhotoUploader';
-import { VoiceSettings } from './VoiceSettings';
 import { formatDate } from '../../lib/dateUtils';
 import { toCSV, downloadCSV } from '../../lib/csvExport';
 import { DEMO_EMAIL } from '../../lib/constants';
@@ -31,8 +30,8 @@ const defaultNotifications: NotificationPreferences = {
   emailReports: false,
 };
 
-/** Tabs that can be deep-linked via `?tab=` (e.g. `/dashboard/settings?tab=voice`). */
-const SETTINGS_TABS = ['general', 'notifications', 'voice', 'security', 'data'];
+/** Tabs that can be deep-linked via `?tab=` (e.g. `/dashboard/settings?tab=data`). */
+const SETTINGS_TABS = ['general', 'notifications', 'security', 'data'];
 declare global { interface Window { JSZip?: JSZipConstructor; } }
 async function loadJSZip(): Promise<JSZipConstructor> {
   if (window.JSZip) return window.JSZip;
@@ -47,8 +46,8 @@ async function loadJSZip(): Promise<JSZipConstructor> {
 
 export function SettingsPage() {
   // The `?tab=` query parameter is the single source of truth for the active
-  // tab, so a deep link (e.g. SAVI's "voice settings" shortcut) lands on the
-  // right tab even when the page is already mounted.
+  // tab, so a deep link lands on the right tab even when the page is already
+  // mounted.
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
   const activeTab = requestedTab && SETTINGS_TABS.includes(requestedTab) ? requestedTab : 'general';
@@ -240,7 +239,6 @@ export function SettingsPage() {
   const tabs = [
     { id: 'general', label: 'General', icon: UserIcon },
     { id: 'notifications', label: 'Notifications', icon: Bell },
-    { id: 'voice', label: 'SAVI Voice', icon: Mic },
     { id: 'security', label: 'Security', icon: Shield },
     { id: 'data', label: 'Data Management', icon: Database },
   ];
@@ -380,8 +378,6 @@ export function SettingsPage() {
               </div>
             </div>
           )}
-          {/* SAVI Voice */}
-          {activeTab === 'voice' && <VoiceSettings />}
           {/* Security */}
           {activeTab === 'security' && (
             <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-6 md:p-8">

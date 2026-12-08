@@ -101,17 +101,17 @@ run_case("monthly salary -> Salary", "monthly salary credit", "Salary")
 
 
 # -----------------------------------------------------------------------------
-# 3. Robustness: typos, Hinglish, payment-prefix noise
+# 3. Robustness: typos, romanised merchant words, payment-prefix noise
 # -----------------------------------------------------------------------------
 print("=" * 70)
-print("PART 3 — ROBUSTNESS (typos / Hinglish / payment noise)")
+print("PART 3 — ROBUSTNESS (typos / romanised merchant words / payment noise)")
 print("=" * 70)
 
 run_case("typo 'swigy' -> Food", "swigy order", "Food")
 run_case("typo 'petroll' -> Fuel", "petroll", "Fuel")
 run_case("typo 'netflx' -> Entertainment", "netflx", "Entertainment")
-run_case("Hinglish 'bijli bill' -> Bills", "bijli bill", "Bills")
-run_case("Hinglish 'aalu paratha' -> Food", "aalu paratha", "Food")
+run_case("romanised 'bijli bill' -> Bills", "bijli bill", "Bills")
+run_case("romanised 'aalu paratha' -> Food", "aalu paratha", "Food")
 run_case("UPI prefix 'UPI-UBER-242' -> Travel", "UPI-UBER-242", "Travel")
 run_case("POS prefix 'POS DMART GROCERY 2499' -> Food", "POS DMART GROCERY 2499", "Food")
 run_case("UPI ID 'UPI APOLLO PHARMACY 482' -> Health", "UPI APOLLO PHARMACY 482", "Health")

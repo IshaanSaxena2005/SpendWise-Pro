@@ -456,7 +456,7 @@ describe('Phase C – Transaction Search & Financial Analysis', () => {
     assert.ok(data.pagination, 'must have pagination');
   });
 
-  // Bonus: Hinglish query through intent detection
+  // Bonus: romanised-Hindi query through intent detection
   test('B1. isTransactionSearchIntent correctly detects explicit search queries', () => {
     // Should match
     assert.equal(isTransactionSearchIntent('show me my food expenses'), true, 'explicit show food expenses');
@@ -473,8 +473,8 @@ describe('Phase C – Transaction Search & Financial Analysis', () => {
     assert.equal(isTransactionSearchIntent('I want to reduce to 15000'), false, 'reduce to → rule engine');
   });
 
-  // Hinglish keyword search
-  test('B2. Hindi/Hinglish category filter via search query', async () => {
+  // Romanised-Hindi keyword search
+  test('B2. Hindi/romanised-Hindi category filter via search query', async () => {
     const result = await executeSearchAndAnalysis(userA, { search_query: 'swiggy' });
     assert.equal(result.success, true);
     // Should find the Swiggy order

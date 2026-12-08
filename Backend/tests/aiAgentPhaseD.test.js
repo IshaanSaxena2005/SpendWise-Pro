@@ -265,7 +265,7 @@ describe('Phase D: Transaction Edit, Safe Delete & Recurring Management', () => 
     it('no false positives for greetings', () => {
       assert.equal(isTransactionMutationIntent('hello'), false);
     });
-    it('recognises undo phrases (English + Hinglish) and only those', () => {
+    it('recognises undo phrases (English + romanised Hindi) and only those', () => {
       for (const q of ['undo', 'Undo my last action', 'Wapas kar do', 'undo kar do', 'Cancel my last change', 'revert']) {
         assert.equal(isUndoIntent(q), true, `"${q}" must be recognised as undo`);
       }
@@ -273,7 +273,7 @@ describe('Phase D: Transaction Edit, Safe Delete & Recurring Management', () => 
         assert.equal(isUndoIntent(q), false, `"${q}" must NOT be treated as undo`);
       }
     });
-    it('recognises redo phrases (English + Hinglish) and only those', () => {
+    it('recognises redo phrases (English + romanised Hindi) and only those', () => {
       for (const q of ['redo', 'redo my last action', 'Dobara apply karo', 'dobara kar do', 'phir se karo']) {
         assert.equal(isRedoIntent(q), true, `"${q}" must be recognised as redo`);
       }

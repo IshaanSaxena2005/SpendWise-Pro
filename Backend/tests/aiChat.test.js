@@ -121,7 +121,7 @@ test('A. English general question goes to Gemini, not the finance rule engine', 
   assert.match(prompt, /compound interest\?/);
 });
 
-// ── B/C. Hindi and Hinglish ──────────────────────────────────────────────────
+// ── B/C. Hindi and romanised Hindi ───────────────────────────────────────────
 test('B. Hindi general question reaches Gemini with the Devanagari text intact', async () => {
   const answer = await handleAIChat(userA, 'सूजी खीर कैसे बनाएं?');
   assert.equal(answer, 'Mocked answer');
@@ -130,7 +130,7 @@ test('B. Hindi general question reaches Gemini with the Devanagari text intact',
   assert.match(prompt, /Language mirroring/);
 });
 
-test('C. Hinglish question reaches Gemini untranslated', async () => {
+test('C. romanised-Hindi question reaches Gemini untranslated', async () => {
   const answer = await handleAIChat(userA, 'mujhe kuch healthy dinner ideas batao');
   assert.equal(answer, 'Mocked answer');
   assert.match(lastPrompt(), /healthy dinner ideas batao/);
@@ -159,17 +159,17 @@ test('D. deterministic finance questions answer from the database without callin
 // ── E. Category recommendation ───────────────────────────────────────────────
 test('E. category questions answer from the keyword table without a model call', async () => {
   // Known item → resolved deterministically from the shared keyword table.
-  const hinglish = await handleAIChat(userA, 'Petrol kis category mein daalu?');
+  const romanised = await handleAIChat(userA, 'Petrol kis category mein daalu?');
   assert.equal(geminiCalls.length, 0, 'resolved deterministically');
-  assert.match(hinglish, /Petrol/);
-  assert.match(hinglish, /Fuel/i);
+  assert.match(romanised, /Petrol/);
+  assert.match(romanised, /Fuel/i);
 
   const english = await handleAIChat(userA, 'Which category should I use for a movie ticket?');
   assert.equal(geminiCalls.length, 0);
   assert.match(english, /Entertainment/i);
 
-  // Hinglish category questions keep their conversational tone.
-  assert.match(hinglish, /category mein daalein/i);
+  // Romanised-Hindi input is answered in English (English is the default).
+  assert.match(romanised, /belongs in the \*\*Fuel\*\* category/);
 
   // Item the table doesn't cover → the rule engine declines and the model
   // answers it naturally from the user's category list (by design).
@@ -451,9 +451,9 @@ test('O1. the chatbot asks Gemini for at least 2048 output tokens', async () => 
   );
 });
 
-test('O2. the raised budget applies to Hinglish and finance-context prompts too', async () => {
+test('O2. the raised budget applies to romanised-Hindi and finance-context prompts too', async () => {
   await handleAIChat(userA, 'Mujhe budget tips batao');
-  assert.ok(geminiCalls[geminiCalls.length - 1].maxOutputTokens >= 2048, 'hinglish');
+  assert.ok(geminiCalls[geminiCalls.length - 1].maxOutputTokens >= 2048, 'romanised-Hindi input');
 
   await handleAIChat(userA, 'Analyse my spending in detail');
   assert.ok(geminiCalls[geminiCalls.length - 1].maxOutputTokens >= 2048, 'finance-context');
@@ -470,7 +470,7 @@ test('O3. the response schema, timeout and MIME type are unchanged by the budget
 
 test('O4. a long answer that would have been truncated at 600 now survives intact', async () => {
   const longAnswer = 'Aapka dinner plan. '.repeat(200).trim();
-  const body = { answer: longAnswer, confidence: 95, category: 'hinglish' };
+  const body = { answer: longAnswer, confidence: 95, category: 'general' };
   nextGeminiResult = { ok: true, json: body, text: JSON.stringify(body), durationMs: 1 };
   const answer = await handleAIChat(userA, 'Mujhe dinner plan batao');
   assert.equal(answer, longAnswer, 'a full-length answer is returned whole');

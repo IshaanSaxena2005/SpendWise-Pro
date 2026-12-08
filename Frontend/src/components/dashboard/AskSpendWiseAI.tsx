@@ -75,7 +75,7 @@ const PREDEFINED_PROMPTS = [
 const WELCOME_MESSAGE: Message = {
   id: '1',
   role: 'ai',
-  content: "Hey there! 👋 I'm **SpendWise AI**, your personal finance assistant.\n\nI can track your spending, find transactions, manage budgets and share savings tips — in English, Hindi or Hinglish. Ask away!"
+  content: "Hey there! 👋 I'm **SpendWise AI**, your personal finance assistant.\n\nI can track your spending, find transactions, manage budgets and share savings tips — in English and Hindi. Ask away!"
 };
 
 interface AskSpendWiseAIProps {

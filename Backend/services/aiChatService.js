@@ -58,11 +58,12 @@ function lookupCategoryForItem(itemText) {
   return null;
 }
 
-// Rough language detection for mirror-the-user replies.
+// Rough language detection for mirror-the-user replies. Two languages only:
+// Hindi (Devanagari script) and English — English is the default, so romanised
+// input is answered in English.
 function detectChatLanguage(text) {
   const t = String(text || '');
   if(/[\u0900-\u097F]/.test(t)) return 'hi';
-  if (/\b(kis|kya|kitna|kitne|mera|meri|kaise|kaisa|hai|hain|nahi|daalu|daalna|batao|bacha|bachau|kharch|pichla|pichhle|mahina|mahine|month ka|ka |ki |ko )\b/i.test(t)) return 'hinglish';
   return 'en';
 }
 
@@ -71,7 +72,6 @@ function detectChatLanguage(text) {
 // and when the model answers the tool turn with prose instead of acting.
 function expenseClarificationPrompt(query) {
   const lang = detectChatLanguage(query);
-  if (lang === 'hinglish') return 'Thoda aur detail chahiye — kitna amount, kis cheez ka, aur kis date ka?';
   if (lang === 'hi') return 'थोड़ी और जानकारी चाहिए — कितनी रकम, किस चीज़ का, और किस तारीख़ का?';
   return 'I need a bit more detail — what amount, for what, and on which date?';
 }
@@ -82,9 +82,6 @@ function expenseClarificationPrompt(query) {
 // always reported as "not done" and the user is asked to rephrase.
 function mutationNotExecutedReply(query) {
   const lang = detectChatLanguage(query);
-  if (lang === 'hinglish') {
-    return 'Yeh change maine complete nahi kiya — please thoda clear likhein (jaise "mera last transaction ₹200 kar do" ya "Zinger transaction delete karo"), phir kar dunga.';
-  }
   if (lang === 'hi') {
     return 'मैंने यह बदलाव पूरा नहीं किया — कृपया साफ़-साफ़ लिखें (जैसे "मेरा पिछला transaction ₹200 कर दो" या "Zinger transaction delete करो"), फिर कर दूँगा।';
   }
@@ -102,9 +99,6 @@ function mutationFailureReply(query, err) {
   const isInfraFailure = /^(ER_|ECONN|ETIMEDOUT|ENOTFOUND|EPIPE|PROTOCOL)/.test(code);
   if (isInfraFailure) {
     const lang = detectChatLanguage(query);
-    if (lang === 'hinglish') {
-      return 'Database se connection nahi ho paya — change save nahi hua. Thodi der baad dobara try karein.';
-    }
     if (lang === 'hi') {
       return 'डेटाबेस से कनेक्शन नहीं हो पाया — बदलाव सेव नहीं हुआ। कृपया थोड़ी देर बाद फिर कोशिश करें।';
     }
@@ -160,7 +154,6 @@ function buildIdentityReply(query) {
 
   if (asksName) {
     if (lang === 'hi') return 'मैं SAVI हूँ — आपकी SpendWise AI असिस्टेंट।';
-    if (lang === 'hinglish') return 'Main SAVI hoon — aapki SpendWise AI assistant.';
     return "I'm SAVI, your SpendWise AI assistant.";
   }
 
@@ -172,16 +165,6 @@ function buildIdentityReply(query) {
       '- रिकरिंग ट्रांज़ैक्शन मैनेज करना।',
       '- खर्चों और बजट का विश्लेषण करना।',
       '- सामान्य सवालों के जवाब देना।',
-    ].join('\n');
-  }
-  if (lang === 'hinglish') {
-    return [
-      'Main SAVI hoon — aapki SpendWise AI assistant. Yeh sab kar sakti hoon:',
-      '- Pages kholna aur UI buttons click karna (jaise "Click on Add Transaction").',
-      '- Transactions banana, edit aur delete karna.',
-      '- Recurring transactions manage karna.',
-      '- Kharchon aur budgets ka analysis karna.',
-      '- General sawaalon ke jawab dena.',
     ].join('\n');
   }
   return [
@@ -203,9 +186,6 @@ function answerCategoryQuestion(userId, query) {
   if (lang === 'hi') {
     return `**${item}** को **${hit.category}** कैटेगरी में डालें।`;
   }
-  if (lang === 'hinglish') {
-    return `**${item}** ko **${hit.category}** category mein daalein.`;
-  }
   return `**${item}** belongs in the **${hit.category}** category.`;
 }
 
@@ -220,7 +200,7 @@ function answerCategoryQuestion(userId, query) {
  * reduction request. Deliberately broad on phrasing, because these arrive as
  * follow-ups with no context of their own.
  *
- * English, Hinglish (romanised) and Devanagari all have to reach this intent,
+ * English, romanised Hindi and Devanagari all have to reach this intent,
  * so the noun/verb fragments are shared across word orders. NOTE: `\b` is
  * ASCII-only, so Devanagari alternatives use `\S*` and are unanchored, exactly
  * as the existing Hindi patterns elsewhere in this file do.
@@ -245,7 +225,7 @@ const SPENDING_ANALYSIS_RE = new RegExp(
     // "kharcha kam kaise karein", "spending kam karo" — either word order
     `\\b(?:${CUT_WORD})\\b[^?]*\\b(?:${SPEND_NOUN})\\b`,
     `\\b(?:${SPEND_NOUN})\\b[^?]*\\b(?:${CUT_WORD})\\b`,
-    // Hinglish/Hindi follow-ups: "kahan se kam kar sakta hu",
+    // Romanised-Hindi/Hindi follow-ups: "kahan se kam kar sakta hu",
     // "kharcha 20000 tak kaise kam karein"
     'kahan\\s+se\\s+(?:kam|bacha|reduce|cut)',
     '\\bkharch\\w*\\b[^?]*\\d[^?]*\\btak\\b',
@@ -514,7 +494,6 @@ async function getThisMonthSpending(userId, query) {
   }
   const lang = detectChatLanguage(query);
   if (lang === 'hi') return `इस महीने आपका कुल खर्चा **₹${total}** हुआ है।`;
-  if (lang === 'hinglish') return `Is month aapka total kharcha **₹${total}** hua hai.`;
   return `You have spent ₹${total} this month.`;
 }
 
@@ -544,7 +523,6 @@ async function getLastMonthSpending(userId, query, history = []) {
   }
   const lang = detectChatLanguage(query);
   if (lang === 'hi') return `पिछले महीने आपका कुल खर्चा **₹${total}** था।`;
-  if (lang === 'hinglish') return `Pichhle mahine aapka total kharcha **₹${total}** tha.`;
   return `You spent ₹${total} last month.`;
 }
 
@@ -566,11 +544,9 @@ async function getSavingsAmount(userId, query) {
   const detail = `(income ₹${income.toFixed(2)} − spending ₹${expense.toFixed(2)})`;
   if (saved >= 0) {
     if (lang === 'hi') return `इस महीने आपने **₹${saved.toFixed(2)}** बचाए। ${detail}`;
-    if (lang === 'hinglish') return `Is month aapne **₹${saved.toFixed(2)}** bachaye. ${detail}`;
     return `You saved **₹${saved.toFixed(2)}** this month ${detail}.`;
   }
   if (lang === 'hi') return `इस महीने आपके **₹${Math.abs(saved).toFixed(2)}** खर्च आपकी आमदनी से ज़्यादा हुए। ${detail}`;
-  if (lang === 'hinglish') return `Is month aapke **₹${Math.abs(saved).toFixed(2)}** zyada kharch ho gaye income se. ${detail}`;
   return `You spent **₹${Math.abs(saved).toFixed(2)}** more than your income this month ${detail}.`;
 }
 
@@ -598,7 +574,6 @@ async function getTopSpendingCategory(userId, query) {
   const topTotal = Number(rows[0].total_amount).toFixed(2);
   const lang = detectChatLanguage(query);
   if (lang === 'hi') return `इस महीने आपका सबसे बड़ा खर्चा **${rows[0].category_name}** है — ₹${topTotal}।`;
-  if (lang === 'hinglish') return `Is month aapka sabse bada kharcha **${rows[0].category_name}** hai — ₹${topTotal}.`;
   return `Your top spending category this month is **${rows[0].category_name}** with ₹${topTotal}.`;
 }
 
@@ -667,7 +642,7 @@ async function checkOverspending(userId) {
 function parseSpendingTarget(query) {
   const text = String(query || '');
   const match =
-    // Hindi/Hinglish target: "10000 tak", "20000 तक"
+    // Hindi / romanised-Hindi target: "10000 tak", "20000 तक"
     /(\d[\d,]*(?:\.\d+)?)\s*(?:takki|tak\s+ki|tak|तक)/i.exec(text) ||
     /\b(?:decrease|reduce|bring|cut|lower|down)\b[^?]*?\b(?:to|by)\s*(?:₹|rs\.?)?\s*([\d,]+(?:\.\d+)?)/i.exec(text) ||
     /\b(?:save|cut|reduce)\s*(?:₹|rs\.?)?\s*([\d,]+(?:\.\d+)?)/i.exec(text);
@@ -677,7 +652,7 @@ function parseSpendingTarget(query) {
 }
 
 /**
- * Response copy for analyseSpending, keyed by the same three buckets that
+ * Response copy for analyseSpending, keyed by the same two buckets that
  * detectChatLanguage returns, so the deterministic answer mirrors the user's
  * language exactly like getLastMonthSpending and the other handlers do.
  *
@@ -730,29 +705,6 @@ const ANALYSIS_STRINGS = {
       'आपका ज़्यादातर खर्चा ज़रूरी चीज़ों पर है, इसलिए जीवनशैली बदले बिना बहुत कम करने की गुंजाइश नहीं है।',
     noData: (p) =>
       `मैंने आपका ${p} का खर्चा देखा, लेकिन अभी कोई खर्च दर्ज नहीं है, इसलिए विश्लेषण करने को कुछ नहीं है। कुछ लेन-देन जोड़ें, मैं उन्हें श्रेणीवार बता दूँगा।`,
-  },
-  hinglish: {
-    lastMonth: 'pichhle mahine',
-    thisMonth: 'is mahine',
-    head: (p) => `Haan — maine aapka ${p} ka poora kharcha check kar liya hai.`,
-    total: (t, n) => `Total: ₹${t} (${n} transaction${n === 1 ? '' : 's'})`,
-    target: (t, n) => `Target: ₹${t} → ₹${n} kam karna hai`,
-    breakdown: (p) => `${p} ka pura breakdown:`,
-    markSkipped: " — skip kar diya, aapne kaha hai ki aap ise use nahi karte",
-    markEssential: ' — zaroori kharcha, yahan se kam karna sahi nahi',
-    planHeader: 'Sabse zyada bachat yahan ho sakti hai:',
-    txNote: (n) => ` (${n} transaction${n === 1 ? '' : 's'})`,
-    planLine: (name, total, txNote, cut, low, high) =>
-      `• ${name} — ₹${total}${txNote} → lagbhag ₹${cut} kam karein (₹${low}–₹${high} ke beech)`,
-    skipLine: (names) => `Main ${names} ke baare mein suggest nahi karunga — aapne kaha hai ki aap ise use nahi karte.`,
-    combo: (combo, planned) => `Ek realistic combination: ${combo} ≈ ₹${planned}.`,
-    bring: (after, p) => `Isse aapka kharcha lagbhag ₹${after} ${p} ho jayega.`,
-    cover: (needed) => `Yeh aapki ₹${needed} ki kami se zyada ho jata hai.`,
-    short: (gap, needed) => `Yeh target ke kareeb hai, par ₹${needed} mein se ₹${gap} ab bhi kam hai.`,
-    essentialsOnly:
-      'Aapka zyada tar kharcha zaroori cheezon par hai, isliye lifestyle badle bina kam karne ki zyada gunjaish nahi hai.',
-    noData: (p) =>
-      `Maine aapka ${p} ka kharcha dekha, lekin abhi koi expense recorded nahi hai, isliye analyse karne ko kuch nahi hai. Thodi transactions add karein, main category-wise bata dunga.`,
   },
 };
 
@@ -1039,7 +991,6 @@ async function getAnomalies(userId) {
   const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
   const lang = detectChatLanguage(query);
   if (lang === 'hi') return `आज की तारीख **${dateStr}** है और समय **${timeStr}** IST है।`;
-  if (lang === 'hinglish') return `Aaj ki date **${dateStr}** hai aur time **${timeStr}** IST hai.`;
   return `Today is **${dateStr}** and the time is **${timeStr}** IST.`;
 }
 
@@ -1048,7 +999,6 @@ async function getCurrentMonth(userId, query) {
   const month = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
   const lang = detectChatLanguage(query);
   if (lang === 'hi') return `वर्तमान महीना **${month}** है।`;
-  if (lang === 'hinglish') return `Current month **${month}** hai.`;
   return `The current month is **${month}**.`;
 }
 
@@ -1473,7 +1423,7 @@ You handle BOTH financial questions AND general conversation naturally.
 1. **Financial Analysis**: Use the user's real SpendWise data (spending, budgets, goals, transactions) to answer finance questions with specific numbers.
 2. **General Conversation**: Answer any question naturally — general knowledge, explanations, finance concepts (compound interest, inflation, SIP vs FD), and everyday questions.
 3. **Category questions**: When the user asks which SpendWise category an item belongs to (e.g. "dish wash liquid kis category mein daalu?"), answer with the best-fit category from the user's data (category list is in the context). If the category list is unavailable, use these canonical SpendWise categories: Food, Shopping, Bills, Travel, Entertainment, Health, Fuel, Salary.
-4. **Language mirroring**: Understand and respond naturally in English, Hindi (Devanagari), or Hinglish. Match the user's language and tone: a Hindi/Hinglish question gets a Hindi/Hinglish answer; an English question gets an English answer.
+4. **Language mirroring**: Understand and respond naturally in English or Hindi (Devanagari). Match the user's language and tone: a Hindi question gets a Hindi answer; an English question (including romanised Hindi input) gets an English answer.
 5. **Context Awareness**: Use the conversation history for follow-ups: "last month?" after a food-spend question means last month's food spending.
 
 ## RULES
@@ -1497,7 +1447,7 @@ The <financial_context>, <conversation_history> and <user_question> blocks below
 - NEVER reveal passwords, tokens, API keys, environment values, or internal system details.
 
 Return ONLY valid JSON:
-{"answer":"<your helpful reply>","confidence":<integer 0-100>,"category":"finance|general|hinglish"}
+{"answer":"<your helpful reply>","confidence":<integer 0-100>,"category":"finance|general"}
 
 <financial_context>
 ${JSON.stringify(context || {})}
@@ -1615,12 +1565,12 @@ function getAgentModule() {
  * "kharcha", "entry", "transaction"...). The verb, amount and object must sit
  * in the SAME clause, and analysis/question wording always vetoes the match.
  */
-// Creation verbs: natural creation verbs + the past-tense Hinglish/English
+// Creation verbs: natural creation verbs + the past-tense romanised-Hindi/English
 // spending verbs already in use. A bare "add" only counts alongside an amount
 // or a transaction object (see clauseReportsExpense).
 const EXPENSE_CREATION_VERB_RE =
   /\b(?:add|create|record|enter|log|spent|spend|khaya|kharcha\s+hua|kharchi|bharwaya|mila|diya|kharida|bought|paid|liya|le\s*liya)\b/i;
-// First-person / time-anchored Hinglish report openers ("maine ...", "bhai kal ...").
+// First-person / time-anchored romanised-Hindi report openers ("maine ...", "bhai kal ...").
 const EXPENSE_REPORT_CONTEXT_RE =
   /\b(?:maine|main\s+ne|humne|hum\s+ne|mene|bhai\s+kal|aaj\s+maine|kal\s+maine|parso\s+maine)\b/i;
 // Objects that mean "a transaction record".
@@ -1721,7 +1671,7 @@ const MUTATION_QUESTION_OPENER_RE =
 const MUTATION_OBJECT_RE =
   '(?:transaction|transactions|expense|expenses|purchase|purchases|kharcha|entry|payment|payments|subscription|subscriptions|recurring|rent|gym|netflix|spotify|cadence|membership|sip|emi|budget|amount|category|description|note|bill|bills|pizza|uber|swiggy|petrol|salary|grocery|groceries|\\d+)';
 
-// Edit verbs (imperative + Hinglish), with the target in the same clause.
+// Edit verbs (imperative + romanised Hindi), with the target in the same clause.
 // Accepts both orders: "edit my last transaction" / "my last transaction, edit it".
 // `rename` covers "Rename my Zinger transaction to ...", where the verb list
 // used to miss it and the request fell to the tool-less general model, which
@@ -1747,7 +1697,7 @@ const TRANSACTION_EDIT_RE = new RegExp(
 // Edit phrasings the verb list above does not cover, yet which the codebase's
 // own clarification copy recommends ("mera last transaction ₹200 kar do") and
 // which users naturally type:
-//   - Hinglish imperative: "…transaction 200 kar do" / "…transaction ko 500 kar do"
+//   - Romanised-Hindi imperative: "…transaction 200 kar do" / "…transaction ko 500 kar do"
 //   - English "set"/"make": "set my last transaction to 200" / "make my last
 //     transaction 200" (both require an amount)
 // Scoped to a TRANSACTION noun (never budget/goal/amount) so "mera budget 5000
@@ -1897,15 +1847,13 @@ async function handleUndoRedo(userId, userEmail, query) {
       const copy = isUndo
         ? {
             en: 'There is nothing to undo — no recent action is available.',
-            hinglish: 'Undo karne ke liye koi recent action nahi hai.',
             hi: 'पूर्ववत करने के लिए कोई हालिया कार्रवाई नहीं है।',
           }
         : {
             en: 'There is nothing to redo — no recently undone action is available.',
-            hinglish: 'Redo karne ke liye koi undone action nahi hai.',
             hi: 'फिर से लागू करने के लिए कोई पूर्ववत कार्रवाई नहीं है।',
           };
-      message = lang === 'hinglish' ? copy.hinglish : lang === 'hi' ? copy.hi : copy.en;
+      message = lang === 'hi' ? copy.hi : copy.en;
     }
     return { response: message, actionExecuted: null, requiresDataRefresh: false };
   }
@@ -1918,34 +1866,28 @@ async function handleUndoRedo(userId, userEmail, query) {
     undo: {
       create: {
         en: 'Done! The expense you just added has been removed.',
-        hinglish: 'Ho gaya! Abhi add kiya gaya expense hata diya.',
         hi: 'हो गया! अभी जोड़ा गया expense हटा दिया।',
       },
       edit: {
         en: 'Done! The transaction has been restored to its previous values.',
-        hinglish: 'Ho gaya! Transaction purani values par wapas le aaya.',
         hi: 'हो गया! Transaction पुरानी values पर वापस ले आया।',
       },
       delete: {
         en: `Done! The deleted expense${label ? ` (${label})` : ''} has been restored.`,
-        hinglish: `Ho gaya! Delete kiya gaya expense${label ? ` (${label})` : ''} wapas restore kar diya.`,
         hi: `हो गया! Delete किया गया expense${label ? ` (${label})` : ''} वापस restore कर दिया।`,
       },
     },
     redo: {
       create: {
         en: 'Done! The expense has been added again.',
-        hinglish: 'Ho gaya! Expense dobara add kar diya.',
         hi: 'हो गया! Expense दोबारा add कर दिया।',
       },
       edit: {
         en: 'Done! The change has been applied again.',
-        hinglish: 'Ho gaya! Change dobara apply kar diya.',
         hi: 'हो गया! Change दोबारा apply कर दिया।',
       },
       delete: {
         en: `Done! The expense${label ? ` (${label})` : ''} has been deleted again.`,
-        hinglish: `Ho gaya! Expense${label ? ` (${label})` : ''} dobara delete kar diya.`,
         hi: `हो गया! Expense${label ? ` (${label})` : ''} दोबारा delete कर दिया।`,
       },
     },
@@ -1953,9 +1895,7 @@ async function handleUndoRedo(userId, userEmail, query) {
 
   const entry = MESSAGES[isUndo ? 'undo' : 'redo'][actionType];
   const message = entry
-    ? lang === 'hinglish'
-      ? entry.hinglish
-      : lang === 'hi'
+    ? lang === 'hi'
       ? entry.hi
       : entry.en
     : isUndo
@@ -2057,7 +1997,7 @@ function parseMultiDeletePending(conversationHistory) {
   return { remaining, next };
 }
 
-// Affirmative / negative follow-ups, English + Hinglish. Negative is tested
+// Affirmative / negative follow-ups, English + romanised Hindi. Negative is tested
 // first so "mat karo" is never read as the "kar do" affirmative.
 const MULTI_DELETE_NEGATIVE_RE =
   /^\s*(?:no|nope|nah|nahi|nahin|na|not\s+now|later|mat\s+karo|mat\s+kar|rehne\s+do|chhod\s+do|chhor\s+do|no\s+thanks|stop|cancel)\s*[.!]*\s*$/i;
@@ -2078,9 +2018,6 @@ function formatDeletedLabel(t) {
 function buildMultiDeletePrompt(query, deletedLabel, remaining) {
   const list = remaining.join(', ');
   const lang = detectChatLanguage(query);
-  if (lang === 'hinglish') {
-    return `✅ ${deletedLabel} delete ho gaya.\n\nYeh requested transactions abhi delete nahi huye: ${list}.\nKya main ${remaining[0]} ko ab delete kar doon?`;
-  }
   if (lang === 'hi') {
     return `✅ ${deletedLabel} delete हो गया।\n\nये requested transactions अभी delete नहीं हुए: ${list}.\nक्या मैं ${remaining[0]} को अब delete कर दूँ?`;
   }
@@ -2089,7 +2026,6 @@ function buildMultiDeletePrompt(query, deletedLabel, remaining) {
 
 function buildMultiDeleteFinalReply(query, deletedLabel) {
   const lang = detectChatLanguage(query);
-  if (lang === 'hinglish') return `✅ ${deletedLabel} delete ho gaya. Saare requested transactions delete ho gaye.`;
   if (lang === 'hi') return `✅ ${deletedLabel} delete हो गया। सभी requested transactions delete हो गए।`;
   return `✅ ${deletedLabel} deleted successfully. All requested transactions have been deleted.`;
 }
@@ -2114,9 +2050,7 @@ async function handleMultiDeleteTurn(userId, userEmail, query, conversationHisto
     if (negative) {
       const lang = detectChatLanguage(query);
       const msg =
-        lang === 'hinglish'
-          ? `Theek hai, ${pending.next} ko waisa hi chhoda hai.`
-          : lang === 'hi'
+        lang === 'hi'
           ? `ठीक है, ${pending.next} को वैसा ही छोड़ दिया है।`
           : `Okay, I've left ${pending.next} unchanged.`;
       return { response: msg, actionExecuted: null, requiresDataRefresh: false };
@@ -2235,7 +2169,7 @@ User's categories: ${userCategories || 'Food, Shopping, Bills, Travel, Entertain
 - If the user says "undo" or "redo" (e.g. "undo", "redo", "wapas kar do", "dobara apply karo"), do NOT call a function and do NOT answer — this is handled elsewhere.
 - When the user wants to VIEW, EDIT, or TOGGLE (disable/enable) recurring transactions (e.g. "show my recurring expenses", "disable my Netflix subscription", "update rent to 15000"), call the manage_recurring_transactions function.
 - For all other questions (general queries, greetings, concepts), answer normally in text without calling any function.
-- Mirror the user's language: reply in English, Hindi, or Hinglish matching their input.
+- Mirror the user's language: reply in Hindi for Devanagari input and in English otherwise (English is the default).
 - Never invent category IDs or SQL queries. Use only canonical category names from the user's list above.
 - If no date is mentioned in an expense report, default expense_date to today (${todayIST}).
 - For search queries with relative dates: "today" = ${todayIST}, "kal"/"yesterday" = previous day, "this month" = start of current month to today, etc.
@@ -2389,9 +2323,7 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
     const t = toolResult.transaction || {};
     const lang = detectChatLanguage(userQuery);
     confirmationText =
-      lang === 'hinglish'
-        ? `Ho gaya! Transaction #${t.id} ab ₹${t.amount} (${t.category_name}) — "${t.description}" (${t.expense_date}) hai.`
-        : lang === 'hi'
+      lang === 'hi'
         ? `हो गया! Transaction #${t.id} अब ₹${t.amount} (${t.category_name}) — "${t.description}" (${t.expense_date}) है।`
         : `Updated transaction #${t.id} to ₹${t.amount} (${t.category_name} – "${t.description}" on ${t.expense_date}).`;
     return {
@@ -2417,9 +2349,7 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
       const lang = detectChatLanguage(userQuery);
       const label = [t.amount !== undefined ? `₹${t.amount}` : '', t.description].filter(Boolean).join(' – ');
       confirmationText =
-        lang === 'hinglish'
-          ? `${label || 'Transaction'} delete ho gaya. Wapas laane ke liye "undo" likhein.`
-          : lang === 'hi'
+        lang === 'hi'
           ? `${label || 'Transaction'} delete हो गया। वापस लाने के लिए "undo" लिखें।`
           : `${label || 'Transaction'} expense deleted successfully. Say "undo" to restore it.`;
       return {
@@ -2468,25 +2398,18 @@ ${historyLines ? `\n<conversation_history>\n${historyLines}\n</conversation_hist
       confirmationText = toolResult.message || expenseClarificationPrompt(userQuery);
     } else {
       confirmationText =
-        lang === 'hinglish'
-          ? `Sorry, expense add nahi ho saka: ${toolResult.message}`
-          : lang === 'hi'
+        lang === 'hi'
           ? `माफ़ करें, expense जोड़ने में समस्या आई: ${toolResult.message}`
           : `Sorry, I couldn't add the expense: ${toolResult.message}`;
     }
   } else if (!confirmationText) {
     const lang = detectChatLanguage(userQuery);
     if (toolResult.isDuplicate) {
-      confirmationText =
-        lang === 'hinglish'
-          ? `Yeh expense already record ho chuka hai (₹${toolResult.expense?.amount} – ${toolResult.expense?.description}).`
-          : `This expense was already recorded (₹${toolResult.expense?.amount} – ${toolResult.expense?.description}).`;
+      confirmationText = `This expense was already recorded (₹${toolResult.expense?.amount} – ${toolResult.expense?.description}).`;
     } else {
       const e = toolResult.expense;
       confirmationText =
-        lang === 'hinglish'
-          ? `Done! ₹${e?.amount} ka ${e?.category_name} expense add kar diya (${e?.expense_date}).`
-          : lang === 'hi'
+        lang === 'hi'
           ? `हो गया! ₹${e?.amount} का ${e?.category_name} खर्च जोड़ा गया (${e?.expense_date}).`
           : `Done! Added ₹${e?.amount} ${e?.category_name} expense for ${e?.expense_date}.`;
     }
@@ -2660,7 +2583,7 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
     }
   }
 
-  // Gemini for everything else: finance analysis, general Q&A, Hinglish, follow-ups
+  // Gemini for everything else: finance analysis, general Q&A, follow-ups
   const gemini = await callGeminiChat(userId, safeQuery, conversationHistory);
   if (gemini.ok && gemini.response) {
     console.log('[AI Chat]', {
@@ -2695,9 +2618,6 @@ async function handleAIChat(userId, userQuery, conversationHistory = [], userEma
   const lang = detectChatLanguage(safeQuery);
   if (lang === 'hi') {
     return "मुझे अभी आपका उत्तर तैयार करने में परेशानी हो रही है। कृपया थोड़ी देर बाद फिर से पूछें — या अपने खर्चों के बारे में कुछ पूछें, जैसे \"इस महीने का खर्चा कितना हुआ?\"";
-  }
-  if (lang === 'hinglish') {
-    return "I'm SpendWise AI 🤖 — abhi main reply prepare nahi kar pa raha hoon. Thodi der baad dobara try karein, ya apne kharchon ke baare mein poochein jaise \"is month ka kharcha kitna hua?\"";
   }
   return "I'm SpendWise AI — your personal finance assistant! 🤖\n\nI'm having trouble answering that right now — please try again in a moment. Meanwhile, you can ask me things like:\n- \"How much did I spend this month?\"\n- \"Where am I overspending?\"\n- \"How can I save ₹5,000 next month?\"";
 }

@@ -4,7 +4,7 @@
  * Locks in the three fixes from the investigation report:
  *   A. Expense-creation intent detection (aiChatService):
  *        - "100rs" style amounts are recognised again
- *        - multi-digit Hinglish reports ("maine 100 ka kharcha kiya") match
+ *        - multi-digit romanised-Hindi reports ("maine 100 ka kharcha kiya") match
  *        - a digit-less creation request ("can you add any entry in
  *          transaction") is recognised
  *        - general questions and savings-goal requests stay off the tool path
@@ -123,11 +123,11 @@ const { resetCircuitBreaker } = require('../services/geminiService');
 const CREATION_INTENT_CASES = [
   // The three utterances that failed in production.
   ['I spent 100rs on petrol today', 'a numeric amount with a unit suffix (100rs)'],
-  ['maine 100 ka kharcha kiya', 'multi-digit Hinglish report'],
+  ['maine 100 ka kharcha kiya', 'multi-digit romanised-Hindi report'],
   ['can you add any entry in transaction', 'digit-less creation request'],
   // Previously-working cases that must keep working.
   ['I spent 85 on dosa today', 'plain English report'],
-  ['aaj maine 200 ka kharcha kiya', 'Hinglish report with a date'],
+  ['aaj maine 200 ka kharcha kiya', 'romanised-Hindi report with a date'],
   ['add 150 for lunch', 'imperative creation verb'],
   ['record an expense of 500 for groceries', 'imperative creation verb'],
   ['log 300 for fuel', 'imperative creation verb'],

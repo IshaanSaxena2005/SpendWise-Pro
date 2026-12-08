@@ -95,7 +95,7 @@ const NAV_VERBS: string[] = [
   'switch to',
   'jump to',
   'display',
-  // Hinglish
+  // Romanised Hindi (transliterated speech recognised as English)
   'dikhao',
   'dikha do',
   'dikha',

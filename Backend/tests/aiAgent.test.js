@@ -198,7 +198,7 @@ test('2. Petrol description resolves to Fuel category', async () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Test 3: Hinglish "kal" resolves to yesterday's date
+// Test 3: romanised-Hindi "kal" resolves to yesterday's date
 // ─────────────────────────────────────────────────────────────────────────────
 test('3. "kal" in query resolves expense_date to yesterday (IST)', async () => {
   // Don't pass expense_date so the resolver must infer from query text

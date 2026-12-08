@@ -237,7 +237,8 @@ test('G2. the Gemini context now carries the last-month breakdown', async () => 
 
 // ── Language mirroring ──────────────────────────────────────────────────────
 // detectChatLanguage (already used by the other handlers) picks the bucket:
-// 'hi' for Devanagari, 'hinglish' for romanised Hindi, 'en' otherwise.
+// 'hi' for Devanagari, 'en' otherwise — romanised Hindi included (English is
+// the default reply language).
 const DEVANAGARI = /[ऀ-ॿ]/;
 
 test('1. English analysis stays English and unchanged', async () => {
@@ -260,15 +261,15 @@ test('2. Hindi query returns a Hindi analysis with the same real numbers', async
   assert.match(out, /लक्ष्य|कुल/);
 });
 
-test('3. Hinglish query returns Hinglish with the same real numbers', async () => {
+test('3. romanised-Hindi query returns English with the same real numbers', async () => {
   const out = await handleAIChat(
     A(),
     'last month ka spending check karke batao kahan se kam kar sakta hu'
   );
   assert.ok(!DEVANAGARI.test(out), 'romanised, not Devanagari');
-  assert.match(out, /Haan — maine aapka pichhle mahine ka poora kharcha check kar liya hai\./);
+  assert.match(out, /Yes — I checked your full last month spending\./);
   assert.match(out, new RegExp(A_TOTAL.toFixed(2)), 'the real total is still quoted');
-  assert.match(out, /Sabse zyada bachat yahan ho sakti hai:/);
+  assert.match(out, /Biggest realistic areas to reduce:/);
 });
 
 test('4. Hindi + target amount computes the same gap as English', async () => {
@@ -277,18 +278,18 @@ test('4. Hindi + target amount computes the same gap as English', async () => {
   assert.match(out, new RegExp(`₹${(A_TOTAL - 15000).toFixed(2)} कम करना है`), 'gap computed exactly');
 });
 
-test('4b. Hinglish "10000 tak" target is parsed too', async () => {
+test('4b. romanised-Hindi "10000 tak" target is parsed too', async () => {
   const out = await handleAIChat(A(), 'pichle mahine ka kharcha 10000 tak kaise kam karein');
   assert.match(out, /Target: ₹10000\.00/);
-  assert.match(out, new RegExp(`₹${(A_TOTAL - 10000).toFixed(2)} kam karna hai`));
+  assert.match(out, new RegExp(`need to cut ₹${(A_TOTAL - 10000).toFixed(2)}`));
 });
 
-test('5. Hinglish honours "OTT I don\'t use" and still mirrors the language', async () => {
+test('5. romanised-Hindi input honours "OTT I don\'t use" and gets an English analysis', async () => {
   const history = [{ role: 'user', content: "OTT I don't use" }];
   const out = await handleAIChat(ids.b, 'last month ka kharcha check karke batao', history);
 
-  assert.match(out, /Main Subscriptions ke baare mein suggest nahi karunga/, 'Hinglish exclusion line');
-  const plan = (out.split(/Sabse zyada bachat yahan ho sakti hai:/)[1] || '').split('Ek realistic combination')[0];
+  assert.match(out, /I won't suggest Subscriptions — you mentioned you don't use it/, 'English exclusion line');
+  const plan = (out.split(/Biggest realistic areas to reduce:/)[1] || '').split('A realistic combination')[0];
   assert.ok(
     !plan.split('\n').filter((l) => l.trim().startsWith('•')).some((l) => l.includes('Subscriptions')),
     'Subscriptions absent from every recommendation line'
@@ -318,7 +319,7 @@ test('6. English output is byte-identical to the pre-change wording', async () =
   }
 });
 
-test('7. every Hindi/Hinglish phrasing routes to the analysis intent, not another one', () => {
+test('7. every Hindi/romanised-Hindi phrasing routes to the analysis intent, not another one', () => {
   const { INTENT_PATTERNS } = require('../services/aiChatService');
   const route = (q) => {
     for (const intent of INTENT_PATTERNS) {

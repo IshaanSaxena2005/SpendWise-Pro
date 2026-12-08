@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Languages, Loader2, Mic, MicOff, Settings2, Square, X } from 'lucide-react';
+import { Languages, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
 import { aiAPI } from '../lib/api';
 import { notifyFinanceDataChanged } from '../lib/financeEvents';
 import { matchVoiceNavigation } from '../lib/voiceNavigation';
@@ -28,7 +28,7 @@ import { useSpeechSynthesis, toSpeechText } from '../hooks/useSpeechSynthesis';
  *  - No conversation panel, chat bubbles, text input or visible transcription.
  *  - The user only speaks; SAVI listens, acts and answers out loud.
  *  - The animation stays centred while active, with just mute + deactivate
- *    controls (plus a language picker, since SAVI speaks 3 languages).
+ *    controls (plus a language picker: English — the default — and Hindi).
  *
  * Design constraints honoured here:
  *  - Mounted globally (see App.tsx) so the voice session survives route changes.
@@ -44,26 +44,22 @@ import { useSpeechSynthesis, toSpeechText } from '../hooks/useSpeechSynthesis';
  *  - It never listens while it is speaking: the mic is aborted before every reply
  *    and only re-armed by the re-arm effect once the turn is fully over, so SAVI
  *    can't transcribe its own voice.
- *  - Spoken replies use the voice chosen in Settings → SAVI Voice (browser-native
- *    `speechSynthesis`; see `useSpeechSynthesis`).
+ *  - Spoken replies use the browser's default available voice for the reply's
+ *    language (browser-native `speechSynthesis`; see `useSpeechSynthesis`).
  */
 
-type SaviLanguage = 'auto' | 'en' | 'hi' | 'hinglish';
+type SaviLanguage = 'en' | 'hi';
 type SaviPhase = 'inactive' | 'idle' | 'listening' | 'processing' | 'speaking' | 'muted';
 
 const LANGUAGE_OPTIONS: Array<{ value: SaviLanguage; label: string }> = [
-  { value: 'auto', label: 'Auto' },
   { value: 'en', label: 'English' },
   { value: 'hi', label: 'हिन्दी' },
-  { value: 'hinglish', label: 'Hinglish' },
 ];
 
-/** Recogniser locale per selected language (`auto` defaults to Indian English). */
+/** Recogniser locale per selected language (English is the default). */
 const RECOGNITION_LANG: Record<SaviLanguage, string> = {
-  auto: 'en-IN',
   en: 'en-IN',
   hi: 'hi-IN',
-  hinglish: 'en-IN',
 };
 
 /** Mutation action types that require the dashboard to refetch its data. */
@@ -116,28 +112,29 @@ const RECOGNITION_ERROR_MESSAGE: Record<RecognitionErrorCode, string> = {
 /** Pick a natural spoken reply for a navigation command. */
 function navigationReply(label: string, language: SaviLanguage): string {
   if (language === 'hi') return `ठीक है, ${label} खोल रही हूँ।`;
-  if (language === 'hinglish') return `Theek hai, ${label} khol rahi hoon.`;
   return `Opening ${label}.`;
 }
 
 /** Spoken when the requested control isn't on the current page. */
 function uiActionUnavailableReply(label: string, language: SaviLanguage): string {
   if (language === 'hi') return `इस पेज पर ${label} उपलब्ध नहीं है।`;
-  if (language === 'hinglish') return `Is page par ${label} available nahi hai.`;
   return `${label} isn't available on this page.`;
 }
 
 /** Ask for a repeat when the recogniser wasn't confident enough to act. */
 function repeatReply(language: SaviLanguage): string {
   if (language === 'hi') return 'मुझे ठीक से सुनाई नहीं दिया — कृपया दोबारा बोलिए।';
-  if (language === 'hinglish') return 'Theek se sunai nahi diya — dobara boliye.';
   return "I'm not sure I heard that correctly. Please say it again.";
 }
 
-/** BCP-47 tag for speech synthesis (auto-detects Devanagari responses). */
+/**
+ * BCP-47 tag for speech synthesis. Hindi is explicit; a Devanagari reply (the
+ * backend can mirror a Hindi request) is also spoken with a Hindi voice so it
+ * is never read aloud by an English-only one.
+ */
 function speechLangFor(language: SaviLanguage, text: string): string {
   if (language === 'hi') return 'hi-IN';
-  if (language === 'auto' && /[\u0900-\u097F]/.test(text)) return 'hi-IN';
+  if (/[\u0900-\u097F]/.test(text)) return 'hi-IN';
   return 'en-IN';
 }
 
@@ -147,7 +144,7 @@ export function SaviAssistant() {
   const [open, setOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [language, setLanguage] = useState<SaviLanguage>('auto');
+  const [language, setLanguage] = useState<SaviLanguage>('en');
   const [recognitionError, setRecognitionError] = useState<RecognitionErrorCode | null>(null);
   // Last final transcript, held briefly so the user can see exactly what SAVI
   // heard (and spot a mis-hearing) before the caption clears for the next turn.
@@ -632,16 +629,6 @@ export function SaviAssistant() {
               ) : (
                 <Mic className="w-6 h-6" />
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigate('/dashboard/settings?tab=voice')}
-              aria-label="Open SAVI voice settings"
-              title="SAVI voice settings"
-              className="flex items-center justify-center w-10 h-10 rounded-full bg-violet-50 text-violet-700 ring-1 ring-violet-200 hover:bg-violet-100 transition-colors"
-            >
-              <Settings2 className="w-5 h-5" />
             </button>
 
             <button

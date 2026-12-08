@@ -1096,7 +1096,7 @@ test('a "no"/"nahi" follow-up leaves the pending multi-delete target untouched',
   }
 });
 
-test('a Hinglish "haan" follow-up continues the pending multi-delete', async () => {
+test('a romanised-Hindi "haan" follow-up continues the pending multi-delete', async () => {
   geminiHandler = gemini503;
   await insertFoodExpense(300, 'MultiKurtiTest');
   const sareeId = await insertFoodExpense(700, 'MultiSareeTest');
@@ -1110,7 +1110,7 @@ test('a Hinglish "haan" follow-up continues the pending multi-delete', async () 
   ];
   const second = await handleAIChat(userDB, 'haan', history, EMAIL_DB, crypto.randomUUID());
 
-  assert.equal(second.actionExecuted?.type, 'transaction_deleted', 'Hinglish "haan" deletes the pending target');
+  assert.equal(second.actionExecuted?.type, 'transaction_deleted', 'romanised "haan" deletes the pending target');
   const [sareeGone] = await pool.query('SELECT id FROM expenses WHERE id = ? AND user_id = ?', [sareeId, userDB]);
   assert.equal(sareeGone.length, 0, 'the pending target is deleted on "haan"');
 });
