@@ -4,6 +4,7 @@ import { Languages, Loader2, Mic, MicOff, Square, X } from 'lucide-react';
 import { aiAPI } from '../lib/api';
 import { notifyFinanceDataChanged } from '../lib/financeEvents';
 import { matchVoiceNavigation } from '../lib/voiceNavigation';
+import { matchScrollCommand, executeScroll, type ScrollCommand } from '../lib/scrollCommand';
 import {
   findUiActionElement,
   matchUiAction,
@@ -44,6 +45,9 @@ import { useSpeechSynthesis, toSpeechText } from '../hooks/useSpeechSynthesis';
  *  - It never listens while it is speaking: the mic is aborted before every reply
  *    and only re-armed by the re-arm effect once the turn is fully over, so SAVI
  *    can't transcribe its own voice.
+ *  - Deterministic local actions run before the AI: spoken clicks, page
+ *    scrolling ("scroll down", "scroll to the last") and route navigation are
+ *    resolved here, so they can never be misread as a business request.
  *  - Spoken replies use the browser's default available voice for the reply's
  *    language (browser-native `speechSynthesis`; see `useSpeechSynthesis`).
  */
@@ -113,6 +117,24 @@ const RECOGNITION_ERROR_MESSAGE: Record<RecognitionErrorCode, string> = {
 function navigationReply(label: string, language: SaviLanguage): string {
   if (language === 'hi') return `ठीक है, ${label} खोल रही हूँ।`;
   return `Opening ${label}.`;
+}
+
+/** Spoken confirmation for a scroll command (Hindi is read by a Hindi voice). */
+function scrollReply(command: ScrollCommand, language: SaviLanguage): string {
+  if (language === 'hi') {
+    if (command.direction === 'bottom') return 'पेज के अंत तक स्क्रॉल कर रही हूँ।';
+    if (command.direction === 'top') return 'पेज के शीर्ष तक स्क्रॉल कर रही हूँ।';
+    if (command.direction === 'up') {
+      return command.small ? 'थोड़ा ऊपर स्क्रॉल कर रही हूँ।' : 'ऊपर स्क्रॉल कर रही हूँ।';
+    }
+    return command.small ? 'थोड़ा नीचे स्क्रॉल कर रही हूँ।' : 'नीचे स्क्रॉल कर रही हूँ।';
+  }
+  if (command.direction === 'bottom') return 'Scrolling to the end of the page.';
+  if (command.direction === 'top') return 'Scrolling to the top of the page.';
+  if (command.direction === 'up') {
+    return command.small ? 'Scrolling up a little.' : 'Scrolling up.';
+  }
+  return command.small ? 'Scrolling down a little.' : 'Scrolling down.';
 }
 
 /** Spoken when the requested control isn't on the current page. */
@@ -229,7 +251,20 @@ export function SaviAssistant() {
         return;
       }
 
-      // 1) Pure navigation → move between existing routes while staying active.
+      // 1) Page scrolling happens here, deterministically: "scroll down" or
+      //    "scroll to the last" moves the page in place — it is neither a UI
+      //    click nor a route change, and must never reach the AI pipeline.
+      const scroll = matchScrollCommand(text);
+      if (scroll) {
+        pushHistory('user', text);
+        executeScroll(scroll);
+        const reply = scrollReply(scroll, language);
+        pushHistory('ai', reply);
+        speakReply(reply);
+        return;
+      }
+
+      // 2) Pure navigation → move between existing routes while staying active.
       const nav = matchVoiceNavigation(text);
       if (nav) {
         pushHistory('user', text);
@@ -240,7 +275,7 @@ export function SaviAssistant() {
         return;
       }
 
-      // 2) Everything else flows through the existing AI pipeline unchanged.
+      // 3) Everything else flows through the existing AI pipeline unchanged.
       processingRef.current = true;
       setIsProcessing(true);
 
