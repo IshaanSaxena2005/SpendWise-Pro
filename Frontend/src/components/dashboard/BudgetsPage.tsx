@@ -672,7 +672,7 @@ export function BudgetsPage() {
       {/* Add Budget Form */}
       <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-5">
         <h2 className="font-semibold text-black text-sm mb-4">Create Budget</h2>
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-xl">
+        <form id="create-budget-form" onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-xl">
           <div>
             <label className="block text-xs font-medium text-black/60 mb-1.5">Category (Optional)</label>
             <CategorySelect

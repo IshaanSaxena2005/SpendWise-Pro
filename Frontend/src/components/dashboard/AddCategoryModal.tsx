@@ -44,7 +44,7 @@ export function AddCategoryModal({ onClose, onCreated }: Props) {
       <div className="relative bg-white rounded-2xl w-full max-w-sm p-5 shadow-2xl border border-black/5">
         <div className="flex items-center justify-between mb-4">
           <h4 className="text-base font-semibold text-black">New Category</h4>
-          <button type="button" onClick={onClose} className="text-black/40 hover:text-black transition-colors">
+          <button type="button" onClick={onClose} aria-label="Close" className="text-black/40 hover:text-black transition-colors">
             <X className="w-4 h-4" />
           </button>
         </div>

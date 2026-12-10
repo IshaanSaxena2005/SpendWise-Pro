@@ -951,7 +951,7 @@ export function AddTransactionModal({ isOpen, onClose, editTxn, anchorRect, onTr
         )}
         <div className="flex items-center justify-between p-6 border-b border-black/10 shrink-0">
           <h3 className="text-lg font-semibold text-black">{editTxn ? 'Edit Transaction' : 'Add Transaction'}</h3>
-          <button onClick={handleClose} className="text-black/40 hover:text-black active:scale-90 transition-all duration-150">
+          <button onClick={handleClose} aria-label="Close" className="text-black/40 hover:text-black active:scale-90 transition-all duration-150">
             <X className="w-5 h-5" />
           </button>
         </div>

@@ -32,6 +32,8 @@ test('routes navigation phrases to the existing dashboard routes', () => {
     ['show me insights', '/dashboard/insights'],
     ['analytics', '/dashboard/analytics'],
     ['goal page dikhao', '/dashboard/goals'],
+    ['return to dashboard', '/dashboard'],
+    ['return to the dashboard', '/dashboard'],
   ];
 
   for (const [phrase, path] of cases) {

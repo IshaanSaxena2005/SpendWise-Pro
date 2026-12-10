@@ -12,7 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export interface UseSpeechSynthesisResult {
   speaking: boolean;
-  speak: (text: string, lang?: string) => void;
+  /** `volume` (0–1) lets SAVI honour "speak louder"; defaults to full volume. */
+  speak: (text: string, lang?: string, volume?: number) => void;
   stop: () => void;
 }
 
@@ -71,7 +72,7 @@ export function useSpeechSynthesis(): UseSpeechSynthesisResult {
   }, [supported, detachUtterance]);
 
   const speak = useCallback(
-    (text: string, lang = 'en-IN') => {
+    (text: string, lang = 'en-IN', volume = 1) => {
       if (!supported || !text.trim()) {
         setSpeaking(false);
         return;
@@ -86,6 +87,7 @@ export function useSpeechSynthesis(): UseSpeechSynthesisResult {
       utterance.lang = lang;
       utterance.rate = 1;
       utterance.pitch = 1;
+      utterance.volume = Math.min(1, Math.max(0, volume));
 
       utterance.onend = () => {
         utteranceRef.current = null;

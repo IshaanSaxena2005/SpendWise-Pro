@@ -684,6 +684,7 @@ export function ExpensesPage() {
               <button
                 onClick={() => setPage((p) => Math.max(p - 1, 1))}
                 disabled={page === 1}
+                aria-label="Previous page"
                 className="p-1.5 rounded-lg text-black/40 hover:text-black disabled:opacity-30"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -702,6 +703,7 @@ export function ExpensesPage() {
               <button
                 onClick={() => setPage((p) => Math.min(p + 1, totalPages))}
                 disabled={page === totalPages}
+                aria-label="Next page"
                 className="p-1.5 rounded-lg text-black/40 hover:text-black disabled:opacity-30"
               >
                 <ChevronRight className="w-4 h-4" />

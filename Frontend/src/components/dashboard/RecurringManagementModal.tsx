@@ -211,7 +211,7 @@ export function RecurringManagementModal({ isOpen, onClose }: Props) {
             <Repeat2 className="w-5 h-5 text-black" />
             <h3 className="text-lg font-semibold text-black">Manage Recurring Transactions</h3>
           </div>
-          <button onClick={onClose} className="text-black/40 hover:text-black transition-colors">
+          <button onClick={onClose} aria-label="Close" className="text-black/40 hover:text-black transition-colors">
             <X className="w-5 h-5" />
           </button>
         </div>

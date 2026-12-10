@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchUiAction, UI_ACTIONS } from '../src/lib/uiActions.ts';
+import { matchUiAction, parseOrdinal, UI_ACTIONS } from '../src/lib/uiActions.ts';
 import { matchVoiceNavigation } from '../src/lib/voiceNavigation.ts';
 import { formatHeardCaption } from '../src/lib/saviVoice.ts';
 
@@ -12,7 +12,7 @@ import { formatHeardCaption } from '../src/lib/saviVoice.ts';
  *
  * These tests lock down the UI-action layer and, crucially, prove it never
  * swallows a business command or a navigation command. The actual DOM click is
- * exercised by `findUiActionElement` in the browser; here we cover the pure
+ * exercised by `resolveUiActionElement` in the browser; here we cover the pure
  * routing decision plus the caption formatter.
  */
 
@@ -40,9 +40,18 @@ test('every action has a unique id, label and stable selector attribute', () => 
   const ids = new Set(UI_ACTIONS.map((action) => action.id));
   assert.equal(ids.size, UI_ACTIONS.length, 'action ids must be unique');
 
+  const attributes = new Set<string>();
   for (const action of UI_ACTIONS) {
     assert.ok(action.label.trim().length > 0, `${action.id} needs a label`);
-    assert.ok(action.attribute.trim().length > 0, `${action.id} needs a selector attribute`);
+    assert.ok(action.aliases.length > 0, `${action.id} needs at least one alias`);
+    // A `data-savi-action` selector is optional (name-only actions like Save
+    // resolve through their accessible name) — but when present it must be a
+    // unique, stable slug.
+    if (action.attribute) {
+      assert.match(action.attribute, /^[a-z][a-z0-9-]*$/, `${action.id} attribute must be a slug`);
+      assert.ok(!attributes.has(action.attribute), `duplicate attribute ${action.attribute}`);
+      attributes.add(action.attribute);
+    }
   }
 });
 
@@ -89,17 +98,52 @@ test('a UI click is never a transaction and a transaction is never a click', () 
   assert.equal(matchVoiceNavigation(business), null);
 });
 
-test('destructive and unknown click phrases never resolve to a UI action', () => {
-  const phrases = [
-    'click delete',
-    'click on delete transaction',
-    'click the remove button',
-    'delete the last transaction',
-  ];
+test('click-style deletes resolve, named deletions stay with the AI', () => {
+  // An explicit spoken click on the Delete control resolves to the real
+  // button (the safe confirm + verification flow lives in the component).
+  assert.equal(matchUiAction('click delete')?.id, 'delete');
+  assert.equal(matchUiAction('click on delete transaction')?.id, 'delete');
+  assert.equal(matchUiAction('click the remove button')?.id, 'delete');
+  assert.equal(matchUiAction('press the delete button')?.id, 'delete');
 
-  for (const phrase of phrases) {
-    assert.equal(matchUiAction(phrase), null, `"${phrase}" must not resolve to a UI click`);
+  // Explicit lifecycle phrases work without a click verb…
+  assert.equal(matchUiAction('delete this transaction')?.id, 'delete');
+  assert.equal(matchUiAction('edit this transaction')?.id, 'edit-transaction');
+  assert.equal(matchUiAction('edit my last transaction')?.id, 'edit-transaction');
+  assert.equal(matchUiAction('edit my last transaction')?.ordinal, 'last');
+
+  // …but a named or "last" deletion is a business operation for the AI.
+  assert.equal(matchUiAction('delete the last transaction'), null);
+  assert.equal(matchUiAction('delete the Zinger transaction'), null);
+});
+
+test('ordinary button clicks resolve through the shared registry', () => {
+  const cases: Array<[string, string]> = [
+    ['click save', 'save'],
+    ['press the cancel button', 'cancel'],
+    ['click apply', 'apply'],
+    ['click clear', 'clear'],
+    ['click close', 'close'],
+    ['click view all', 'view-all'],
+    ['click next', 'next'],
+    ['press previous', 'previous'],
+    ['click add budget', 'add-budget'],
+  ];
+  for (const [phrase, id] of cases) {
+    assert.equal(matchUiAction(phrase)?.id, id, `"${phrase}" should target ${id}`);
   }
+});
+
+test('parses ordinals for "which one" clicks and clarification answers', () => {
+  const match = matchUiAction('click the second edit button');
+  assert.ok(match);
+  assert.equal(match.ordinal, 2);
+
+  assert.equal(parseOrdinal('the third one'), 3);
+  assert.equal(parseOrdinal('last'), 'last');
+  assert.equal(parseOrdinal('number 4'), 4);
+  assert.equal(parseOrdinal('2'), 2);
+  assert.equal(parseOrdinal('scroll down'), null);
 });
 
 test('formats the caption as currency without hiding mis-hearings', () => {
