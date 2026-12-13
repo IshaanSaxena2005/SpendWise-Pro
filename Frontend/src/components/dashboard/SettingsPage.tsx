@@ -1,13 +1,14 @@
 // SettingsPage component with simplified Delete Account flow
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Bell, Database, AlertTriangle, Shield, Save, LogOut, Download, User as UserIcon, AlertCircle } from 'lucide-react';
+import { Bell, Database, AlertTriangle, Shield, Save, LogOut, User as UserIcon, AlertCircle } from 'lucide-react';
 import { expenseAPI, budgetAPI, categoryAPI, type Transaction, type Budget, type Category } from '../../lib/api';
 import api from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { ProfilePhotoUploader } from './ProfilePhotoUploader';
-import { formatDate } from '../../lib/dateUtils';
-import { toCSV, downloadCSV } from '../../lib/csvExport';
+import { downloadCSV } from '../../lib/csvExport';
+import { buildTransactionCSV, buildTransactionWorkbook, downloadXLSX } from '../../lib/transactionExport';
+import { ExportMenu } from './ExportMenu';
 import { DEMO_EMAIL } from '../../lib/constants';
 
 // Types for JSZip dynamic loading
@@ -205,20 +206,18 @@ export function SettingsPage() {
     } finally { setDeleteLoading(false); }
   };
 
+  const exportOptions = {
+    getCategoryName: (t: Transaction) =>
+      categories.find((c) => c.id === t.category_id)?.name ?? t.category_name ?? '',
+  };
+
   const exportCSV = () => {
-    const header = ['Date', 'Description', 'Category', 'Amount', 'Notes'];
-    const rows = transactions.map(t => {
-      const cat = categories.find(c => c.id === t.category_id);
-      return [
-        formatDate(t.expense_date),
-        t.note || '',
-        cat?.name || '',
-        t.amount,
-        t.note,
-      ];
-    });
-    const csv = toCSV(header, rows);
-    downloadCSV('transactions.csv', csv);
+    downloadCSV('transactions.csv', buildTransactionCSV(transactions, exportOptions));
+  };
+
+  const exportXLSX = async () => {
+    const workbook = await buildTransactionWorkbook(transactions, exportOptions);
+    await downloadXLSX('transactions.xlsx', workbook);
   };
 
   const exportZIP = async () => {
@@ -422,9 +421,11 @@ export function SettingsPage() {
                 <h2 className="text-lg font-bold text-black mb-2">Data Management</h2>
                 <p className="text-sm text-black/50 mb-6">Export your data or generate comprehensive reports.</p>
                 <div className="flex gap-3">
-                  <button onClick={exportCSV} data-savi-action="export-csv" aria-label="Export CSV" className="flex items-center gap-2 bg-black text-white text-sm font-semibold px-5 py-2.5 rounded-full hover:bg-gray-800 transition-colors shadow-sm">
-                    <Download className="w-4 h-4" /> Export CSV
-                  </button>
+                  <ExportMenu
+                    onExportCSV={exportCSV}
+                    onExportXLSX={exportXLSX}
+                    triggerClassName="bg-black text-white text-sm font-semibold px-5 py-2.5 rounded-full hover:bg-gray-800 transition-colors shadow-sm"
+                  />
                   <button onClick={exportZIP} className="flex items-center gap-2 bg-white border border-black/10 text-black text-sm font-semibold px-5 py-2.5 rounded-full hover:bg-black/5 transition-colors">
                     <Database className="w-4 h-4" /> Download Full Archive
                   </button>

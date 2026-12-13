@@ -11,6 +11,8 @@ import {
 } from 'recharts';
 import { analyticsAPI, expenseAPI, type Transaction } from '../../lib/api';
 import { toCSV, downloadCSV } from '../../lib/csvExport';
+import { buildTransactionCSV, buildTransactionWorkbook, downloadXLSX } from '../../lib/transactionExport';
+import { ExportMenu } from './ExportMenu';
 import { matchesTransactionSearch } from '../../lib/transactionSearch';
 import { useAuth } from '../../context/AuthContext';
 import { subscribeFinanceDataChanged, notifyFinanceDataChanged } from '../../lib/financeEvents';
@@ -680,24 +682,23 @@ export function HistoryPage() {
     downloadCSV('spendwise-monthly-history.csv', csv);
   };
 
-  // Per-month Export CSV — exports ONLY the transactions for that month,
-  // mirroring the Transactions/Expenses tab export columns.
-  const handleExportMonthCSV = (row: { month: string; transactions: Transaction[] }) => {
-    if (!row.transactions || row.transactions.length === 0) return;
-
+  // Per-month Export — exports ONLY the transactions for that month, using the
+  // same six columns and values as the Transactions/Expenses tab export.
+  const monthExportStem = (row: { month: string }) => {
     const parts = row.month.split('-');
     const monthName = monthNames[parseInt(parts[1], 10) - 1].toLowerCase();
-    const header = ['Date', 'Description', 'Category', 'Amount', 'Notes'];
-    const rows = row.transactions.map((t) => [
-      new Date(t.expense_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
-      t.note || 'Transaction',
-      t.category_name || '',
-      t.amount,
-      t.note,
-    ]);
+    return `spendwise-transactions-${monthName}-${parts[0]}`;
+  };
 
-    const csv = toCSV(header, rows);
-    downloadCSV(`spendwise-transactions-${monthName}-${parts[0]}.csv`, csv);
+  const handleExportMonthCSV = (row: { month: string; transactions: Transaction[] }) => {
+    if (!row.transactions || row.transactions.length === 0) return;
+    downloadCSV(`${monthExportStem(row)}.csv`, buildTransactionCSV(row.transactions));
+  };
+
+  const handleExportMonthXLSX = async (row: { month: string; transactions: Transaction[] }) => {
+    if (!row.transactions || row.transactions.length === 0) return;
+    const workbook = await buildTransactionWorkbook(row.transactions);
+    await downloadXLSX(`${monthExportStem(row)}.xlsx`, workbook);
   };
 
   const handlePeriodChange = (val: typeof period) => {
@@ -1083,13 +1084,12 @@ export function HistoryPage() {
                         {row.budgetRemaining !== null ? fmt(row.budgetRemaining) : '—'}
                       </td>
                       <td className="px-5 py-3 text-right">
-                        <button
-                          onClick={() => handleExportMonthCSV(row)}
-                          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
-                        >
-                          <Download className="w-3 h-3" />
-                          Export CSV
-                        </button>
+                        <ExportMenu
+                          onExportCSV={() => handleExportMonthCSV(row)}
+                          onExportXLSX={() => handleExportMonthXLSX(row)}
+                          saviAction={null}
+                          triggerClassName="px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold transition-all whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
+                        />
                       </td>
                     </tr>
                   );

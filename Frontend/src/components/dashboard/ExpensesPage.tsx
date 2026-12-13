@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { LoadingSpinner } from './LoadingSpinner';
-import { Search, X, Download, Edit2, Trash2, ChevronLeft, ChevronRight, Receipt, Repeat2 } from 'lucide-react';
+import { Search, X, Edit2, Trash2, ChevronLeft, ChevronRight, Receipt, Repeat2 } from 'lucide-react';
 import { expenseAPI, categoryAPI, analyticsAPI, recurringAPI, budgetAPI, type Transaction, type Category, type Budget } from '../../lib/api';
 import { formatCategoryLabel, getCategoryIcon, getCategoryBadgeClasses } from '../../lib/categoryIcons';
 import { CategoryEmoji } from './CategoryEmoji';
@@ -10,7 +10,9 @@ import { subscribeFinanceDataChanged, notifyFinanceDataChanged } from '../../lib
 import { toAmount } from '../../lib/budgetUtils';
 import { formatDate } from '../../lib/dateUtils';
 import { matchesTransactionSearch } from '../../lib/transactionSearch';
-import { toCSV, downloadCSV } from '../../lib/csvExport';
+import { downloadCSV } from '../../lib/csvExport';
+import { buildTransactionCSV, buildTransactionWorkbook, downloadXLSX } from '../../lib/transactionExport';
+import { ExportMenu } from './ExportMenu';
 import { useAuth } from '../../context/AuthContext';
 import { DEMO_EMAIL } from '../../lib/constants';
 import { BUTTON_VARIANTS } from './DashboardOverview';
@@ -229,20 +231,19 @@ export function ExpensesPage() {
     }
   };
 
+  // Exports honour the active filters/date range: they serialize `filtered`.
+  const exportOptions = {
+    getCategoryName: (t: Transaction) =>
+      categories.find((c) => c.id === t.category_id)?.name ?? t.category_name ?? '',
+  };
+
   const exportCSV = () => {
-    const header = ['Date', 'Description', 'Category', 'Amount', 'Notes'];
-    const rows = filtered.map((t) => {
-      const cat = categories.find((c) => c.id === t.category_id);
-      return [
-        formatDate(t.expense_date),
-        t.note || 'Expense',
-        cat?.name || '',
-        t.amount,
-        t.note,
-      ];
-    });
-    const csv = toCSV(header, rows);
-    downloadCSV('transactions.csv', csv);
+    downloadCSV('transactions.csv', buildTransactionCSV(filtered, exportOptions));
+  };
+
+  const exportXLSX = async () => {
+    const workbook = await buildTransactionWorkbook(filtered, exportOptions);
+    await downloadXLSX('transactions.xlsx', workbook);
   };
 
   if (loading) {
@@ -410,14 +411,11 @@ export function ExpensesPage() {
               onChange={(e) => setDateTo(e.target.value)}
             />
           </div>
-          <button
-            onClick={exportCSV}
-            data-savi-action="export-csv"
-            aria-label="Export CSV"
-            className={`group ${BUTTON_VARIANTS.ghost}`}
-          >
-            <Download className="w-4 h-4 transition-transform group-hover:-translate-y-0.5" /> Export CSV
-          </button>
+          <ExportMenu
+            onExportCSV={exportCSV}
+            onExportXLSX={exportXLSX}
+            triggerClassName={BUTTON_VARIANTS.ghost}
+          />
         </div>
       </div>
 

@@ -234,6 +234,10 @@ async function ensureRecurringSchemaColumns() {
     // public_id is in schema.sql but was never added to older databases;
     // userController SELECTs/INSERTs it for Cloudinary avatar management.
     'ALTER TABLE profile_photos ADD COLUMN public_id VARCHAR(255) NULL',
+    // expenses.notes: the optional user notes, kept separate from expenses.note
+    // (the transaction description) so exports can show both columns without
+    // duplicating one into the other. NULL for transactions without notes.
+    'ALTER TABLE expenses ADD COLUMN notes VARCHAR(500) NULL',
   ];
   for (const sql of columnMigrations) {
     try {

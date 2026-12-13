@@ -152,7 +152,9 @@ function TransactionForm({
   const [title, setTitle] = useState(() => editTxn?.note || '');
   const [amount, setAmount] = useState(() => (editTxn ? String(editTxn.amount) : ''));
   const [date, setDate] = useState(() => formatDateForInput(editTxn?.expense_date) || defaultDate || getCurrentDateForInput());
-  const [notes, setNotes] = useState('');
+  // Notes are a separate field from the description: they prefill from the
+  // transaction's stored notes (not from its description).
+  const [notes, setNotes] = useState(() => editTxn?.notes || '');
   const [transactionType, setTransactionType] = useState<'expense' | 'income'>(() => {
     if (editTxn?.transaction_type === 'income') return 'income';
     if (editTxn?.transaction_type === 'expense') return 'expense';
@@ -415,7 +417,8 @@ function TransactionForm({
             category_id: Number(catId),
             amount: numAmount,
             expense_date: date,
-            note: notes.trim() || title,
+            note: title,
+            notes: notes.trim(),
             transaction_type: transactionType,
             goal_id: goalId ? Number(goalId) : null,
           });
@@ -428,7 +431,8 @@ function TransactionForm({
             category_id: Number(catId),
             amount: numAmount,
             expense_date: date,
-            note: notes.trim() || title,
+            note: title,
+            notes: notes.trim(),
             transaction_type: transactionType,
             goal_id: goalId ? Number(goalId) : null,
             is_recurring: false,
@@ -454,7 +458,8 @@ function TransactionForm({
             category_id: Number(catId),
             amount: numAmount,
             expense_date: date,
-            note: notes.trim() || title,
+            note: title,
+            notes: notes.trim(),
             transaction_type: transactionType,
             goal_id: goalId ? Number(goalId) : null,
             is_recurring: true,
@@ -467,7 +472,8 @@ function TransactionForm({
             category_id: Number(catId),
             amount: numAmount,
             expense_date: date,
-            note: notes.trim() || title,
+            note: title,
+            notes: notes.trim(),
             transaction_type: transactionType,
             goal_id: goalId ? Number(goalId) : null,
           });
@@ -499,7 +505,8 @@ function TransactionForm({
           category_id: Number(catId),
           amount: numAmount,
           expense_date: date,
-          note: notes.trim() || title,
+          note: title,
+          notes: notes.trim(),
           transaction_type: transactionType,
           goal_id: goalId ? Number(goalId) : null,
         });

@@ -15,13 +15,17 @@ const addExpense = async (req, res) => {
     }
 
     const userId = req.user.id;
-    const { category_id, amount, expense_date, note, title, is_recurring, recurring_transaction_id, goal_id, transaction_type } = req.body;
+    const { category_id, amount, expense_date, note, title, notes, is_recurring, recurring_transaction_id, goal_id, transaction_type } = req.body;
+    // `note` stores the transaction description; `notes` stores the separate
+    // optional notes field (NULL when the user entered none — never a copy of
+    // the description).
     const expenseNote = note && note.trim() ? note : (title || '');
+    const expenseNotes = typeof notes === 'string' && notes.trim() ? notes.trim() : null;
     const txnType = transaction_type === 'income' ? 'income' : 'expense';
 
     const [insertResult] = await pool.query(
-      'INSERT INTO expenses (user_id, category_id, amount, expense_date, note, is_recurring, recurring_transaction_id, goal_id, transaction_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [userId, category_id, amount, expense_date, expenseNote, is_recurring || false, recurring_transaction_id || null, goal_id || null, txnType]
+      'INSERT INTO expenses (user_id, category_id, amount, expense_date, note, notes, is_recurring, recurring_transaction_id, goal_id, transaction_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [userId, category_id, amount, expense_date, expenseNote, expenseNotes, is_recurring || false, recurring_transaction_id || null, goal_id || null, txnType]
     );
     const expenseId = insertResult.insertId;
 
@@ -80,6 +84,7 @@ const getExpenses = async (req, res) => {
         e.amount,
         e.expense_date,
         e.note,
+        e.notes,
         e.is_recurring,
         e.recurring_transaction_id,
         e.goal_id,
@@ -118,11 +123,20 @@ const updateExpense = async (req, res) => {
 
     const userId = req.user.id;
     const { id } = req.params;
-    const { amount, category_id, expense_date, note, title, goal_id, transaction_type, is_recurring, recurring_transaction_id } = req.body;
+    const { amount, category_id, expense_date, note, title, notes, goal_id, transaction_type, is_recurring, recurring_transaction_id } = req.body;
     const expenseNote = note || title;
+    // `notes` is only written when the client actually sends the field, so
+    // callers that predate the separate notes column keep their stored notes.
+    const hasNotesField = notes !== undefined;
+    const expenseNotes = typeof notes === 'string' && notes.trim() ? notes.trim() : null;
 
     const fields = ['amount = ?', 'category_id = ?', 'expense_date = ?', 'note = ?'];
     const params = [amount, category_id, expense_date, expenseNote];
+
+    if (hasNotesField) {
+      fields.push('notes = ?');
+      params.push(expenseNotes);
+    }
 
     if (goal_id !== undefined) {
       fields.push('goal_id = ?');

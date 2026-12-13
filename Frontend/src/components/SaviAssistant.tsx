@@ -269,7 +269,16 @@ function describeUiResult(action: UiActionMatch, before: UiSnapshot, after: UiSn
 /** Press an already-resolved control and report what actually happened. */
 async function pressAndVerify(action: UiActionMatch, element: HTMLElement): Promise<string> {
   const before = takeSnapshot(element);
-  element.click();
+  if (action.id === 'export-csv' && element.hasAttribute('data-savi-menu-trigger')) {
+    // The export control is a menu trigger: "export csv" means "download the
+    // CSV", so open the menu and pick the CSV option instead of leaving the
+    // user staring at an open dropdown.
+    element.click();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    document.querySelector<HTMLElement>('[data-export-option="csv"]')?.click();
+  } else {
+    element.click();
+  }
   let after: UiSnapshot;
   if (action.id === 'save') {
     // Saving is async (request + modal close) — wait for the close specifically,

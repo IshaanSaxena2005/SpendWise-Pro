@@ -58,7 +58,11 @@ CREATE TABLE expenses (
     category_id BIGINT UNSIGNED NOT NULL,
     amount DECIMAL(12, 2) NOT NULL,
     expense_date DATE NOT NULL,
+    -- `note` holds the transaction DESCRIPTION (its name, e.g. "Water Can").
     note VARCHAR(500) NULL,
+    -- `notes` holds the optional free-form NOTES the user types in the
+    -- "Notes (optional)" field. NULL when the transaction has no notes.
+    notes VARCHAR(500) NULL,
     is_recurring BOOLEAN DEFAULT FALSE,
     recurring_transaction_id BIGINT UNSIGNED NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
