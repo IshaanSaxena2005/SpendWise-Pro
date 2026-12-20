@@ -13,7 +13,7 @@ import { analyticsAPI, expenseAPI, type Transaction } from '../../lib/api';
 import { toCSV, downloadCSV } from '../../lib/csvExport';
 import { buildTransactionCSV, buildTransactionWorkbook, downloadXLSX } from '../../lib/transactionExport';
 import { ExportMenu } from './ExportMenu';
-import { matchesTransactionSearch } from '../../lib/transactionSearch';
+import { matchesTransactionName, matchesTransactionCategory } from '../../lib/transactionSearch';
 import { useAuth } from '../../context/AuthContext';
 import { subscribeFinanceDataChanged, notifyFinanceDataChanged } from '../../lib/financeEvents';
 import { BUTTON_VARIANTS } from './DashboardOverview';
@@ -332,9 +332,12 @@ export function HistoryPage() {
   const [period, setPeriod] = useState<'all_time' | 'this_month' | 'last_3_months' | 'last_6_months' | 'this_year'>('all_time');
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
-  // Free-text search over transaction description/category (client-side, since
-  // the history API returns the user's full dataset in one response).
+  // Free-text searches over the client-side dataset (the history API returns
+  // the user's full dataset in one response): one box searches transaction
+  // names, the other searches category names — kept independent so
+  // "grocery" in the category box lists every grocery-category transaction.
   const [search, setSearch] = useState<string>('');
+  const [categorySearch, setCategorySearch] = useState<string>('');
 
   // Month transaction-management modal — month key comes from the clicked
   // Monthly History Table row, never from the page's filter state.
@@ -492,8 +495,9 @@ export function HistoryPage() {
 
   // Main filtration of data
   const filteredExpenses = expenses.filter(e => {
-    // Search filter — description (note) / category name, case-insensitive
-    if (!matchesTransactionSearch(e, search)) return false;
+    // Search filters — transaction name and category are independent boxes
+    if (!matchesTransactionName(e, search)) return false;
+    if (!matchesTransactionCategory(e, categorySearch)) return false;
     const date = new Date(e.expense_date);
     // Period filter
     if (!isTransactionInPeriod(e)) return false;
@@ -731,7 +735,7 @@ export function HistoryPage() {
           <p className="text-xs text-black/60">Lifetime overview and deep financial insights</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {/* Search */}
+          {/* Search — transaction name */}
           <div className="flex flex-col gap-1">
             <span className="text-[9px] font-bold text-black/40 uppercase tracking-widest">Search</span>
             <div className="relative">
@@ -739,15 +743,40 @@ export function HistoryPage() {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search transactions..."
+                placeholder="Transaction name..."
                 aria-label="Search transactions"
-                className="bg-black/5 border border-black/5 text-xs font-semibold rounded-xl pl-9 pr-8 py-2 text-black/80 placeholder:text-black/40 placeholder:font-medium w-full sm:w-56 focus:outline-none focus:ring-2 focus:ring-violet-600/30"
+                className="bg-black/5 border border-black/5 text-xs font-semibold rounded-xl pl-9 pr-8 py-2 text-black/80 placeholder:text-black/40 placeholder:font-medium w-full sm:w-44 focus:outline-none focus:ring-2 focus:ring-violet-600/30"
               />
               {search && (
                 <button
                   type="button"
                   onClick={() => setSearch('')}
                   aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-black/40 hover:text-black hover:bg-black/5 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Search — category */}
+          <div className="flex flex-col gap-1">
+            <span className="text-[9px] font-bold text-black/40 uppercase tracking-widest">Category</span>
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-black/40" />
+              <input
+                value={categorySearch}
+                onChange={(e) => setCategorySearch(e.target.value)}
+                placeholder="e.g. grocery..."
+                aria-label="Search transactions by category"
+                className="bg-black/5 border border-black/5 text-xs font-semibold rounded-xl pl-9 pr-8 py-2 text-black/80 placeholder:text-black/40 placeholder:font-medium w-full sm:w-44 focus:outline-none focus:ring-2 focus:ring-violet-600/30"
+              />
+              {categorySearch && (
+                <button
+                  type="button"
+                  onClick={() => setCategorySearch('')}
+                  aria-label="Clear category search"
                   className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-black/40 hover:text-black hover:bg-black/5 transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -1100,11 +1129,11 @@ export function HistoryPage() {
         ) : (
           <div className="p-8 text-center">
             <p className="text-sm font-semibold text-black/70">
-              {search.trim() ? 'No matching transactions' : 'No history rows match your filters.'}
+              {search.trim() || categorySearch.trim() ? 'No matching transactions' : 'No history rows match your filters.'}
             </p>
-            {search.trim() && (
+            {(search.trim() || categorySearch.trim()) && (
               <p className="text-xs text-black/50 mt-1">
-                No transactions match “{search.trim()}”. Try a different search or clear it.
+                No transactions match {[search.trim() && `name “${search.trim()}”`, categorySearch.trim() && `category “${categorySearch.trim()}”`].filter(Boolean).join(' and ')}. Try a different search or clear it.
               </p>
             )}
           </div>
