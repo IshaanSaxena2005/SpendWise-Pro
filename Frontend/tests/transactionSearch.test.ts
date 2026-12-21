@@ -7,12 +7,13 @@ import {
 } from '../src/lib/transactionSearch.ts';
 
 /**
- * The History page exposes two independent search boxes:
+ * The View modal (Monthly History Table → View) exposes two independent
+ * search boxes:
  *   1. transaction name — matches only the description (`note`)
  *   2. category — matches only the category name
  * so typing "grocery" in the category box lists every grocery-category
- * transaction, while the name box never leaks category matches (and vice
- * versa). The Transactions page keeps the combined predicate.
+ * transaction of the month, while the name box never leaks category matches
+ * (and vice versa). The Transactions page keeps the combined predicate.
  */
 
 const groceries = { note: 'Weekly vegetables', category_name: 'Groceries' };

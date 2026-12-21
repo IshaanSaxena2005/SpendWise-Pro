@@ -13,7 +13,7 @@ import { analyticsAPI, expenseAPI, type Transaction } from '../../lib/api';
 import { toCSV, downloadCSV } from '../../lib/csvExport';
 import { buildTransactionCSV, buildTransactionWorkbook, downloadXLSX } from '../../lib/transactionExport';
 import { ExportMenu } from './ExportMenu';
-import { matchesTransactionName, matchesTransactionCategory } from '../../lib/transactionSearch';
+import { matchesTransactionSearch, matchesTransactionName, matchesTransactionCategory } from '../../lib/transactionSearch';
 import { useAuth } from '../../context/AuthContext';
 import { subscribeFinanceDataChanged, notifyFinanceDataChanged } from '../../lib/financeEvents';
 import { BUTTON_VARIANTS } from './DashboardOverview';
@@ -104,17 +104,21 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
   const income = monthlyRow?.income ?? 0;
   const expenses = monthlyRow?.expenses ?? 0;
 
-  // Search scoped to THIS month's popup only — never touches the page filter.
-  // Matches the transaction name/description (`note`), case-insensitive.
-  // The parent keys this component by month, so opening a different month
-  // remounts it with a fresh (empty) query and the month context is preserved.
+  // Searches scoped to THIS month's popup only — never touch the page filter.
+  // Two independent boxes: transaction name (`note`) and category name, so
+  // "grocery" in the category box lists every grocery-category transaction of
+  // the month. The parent keys this component by month, so opening a
+  // different month remounts it with fresh (empty) queries.
   const [popupSearch, setPopupSearch] = useState('');
+  const [popupCategorySearch, setPopupCategorySearch] = useState('');
 
   const visibleTransactions = useMemo(() => {
-    const q = popupSearch.trim().toLowerCase();
-    if (!q) return transactions;
-    return transactions.filter((t) => (t.note ?? '').toLowerCase().includes(q));
-  }, [transactions, popupSearch]);
+    return transactions.filter(
+      (t) =>
+        matchesTransactionName(t, popupSearch) &&
+        matchesTransactionCategory(t, popupCategorySearch),
+    );
+  }, [transactions, popupSearch, popupCategorySearch]);
 
   // Lock body scroll while open and restore it on close.
   useEffect(() => {
@@ -175,10 +179,12 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
           </div>
         </div>
 
-        {/* Search — scoped to this month's transactions only */}
+        {/* Searches — scoped to this month's transactions only: one box for the
+            transaction name, one for the category (so "grocery" lists every
+            grocery-category transaction of the month) */}
         {transactions.length > 0 && (
-          <div className="px-6 py-3 border-b border-black/5 shrink-0">
-            <div className="relative">
+          <div className="px-6 py-3 border-b border-black/5 shrink-0 flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1 min-w-0">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-black/40" />
               <input
                 value={popupSearch}
@@ -192,6 +198,26 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
                   type="button"
                   onClick={() => setPopupSearch('')}
                   aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-black/40 hover:text-black hover:bg-black/5 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="relative flex-1 min-w-0">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-black/40" />
+              <input
+                value={popupCategorySearch}
+                onChange={(e) => setPopupCategorySearch(e.target.value)}
+                placeholder="Category, e.g. grocery..."
+                aria-label={`Search transactions by category in ${monthLabel}`}
+                className="w-full bg-black/5 border border-black/5 text-xs font-semibold rounded-xl pl-9 pr-8 py-2 text-black/80 placeholder:text-black/40 placeholder:font-medium focus:outline-none focus:ring-2 focus:ring-violet-600/30"
+              />
+              {popupCategorySearch && (
+                <button
+                  type="button"
+                  onClick={() => setPopupCategorySearch('')}
+                  aria-label="Clear category search"
                   className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-black/40 hover:text-black hover:bg-black/5 transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -220,11 +246,11 @@ function MonthlyTransactionsModal({ monthKey, monthlyRow, isDemoUser, deletingId
           <div className="min-h-0 flex-1 overflow-y-auto flex flex-col items-center justify-center text-center p-10">
             <p className="text-sm font-semibold text-black">No matching transactions</p>
             <p className="text-xs text-black/40 mt-1 mb-4">
-              No transactions match “{popupSearch.trim()}” in {monthLabel}.
+              No transactions match {[popupSearch.trim() && `name “${popupSearch.trim()}”`, popupCategorySearch.trim() && `category “${popupCategorySearch.trim()}”`].filter(Boolean).join(' and ')} in {monthLabel}.
             </p>
             <button
               type="button"
-              onClick={() => setPopupSearch('')}
+              onClick={() => { setPopupSearch(''); setPopupCategorySearch(''); }}
               className="px-4 py-2 rounded-xl bg-black/5 hover:bg-black/10 text-xs font-bold text-black transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600"
             >
               Clear search
@@ -332,12 +358,9 @@ export function HistoryPage() {
   const [period, setPeriod] = useState<'all_time' | 'this_month' | 'last_3_months' | 'last_6_months' | 'this_year'>('all_time');
   const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
-  // Free-text searches over the client-side dataset (the history API returns
-  // the user's full dataset in one response): one box searches transaction
-  // names, the other searches category names — kept independent so
-  // "grocery" in the category box lists every grocery-category transaction.
+  // Free-text search over transaction description/category (client-side, since
+  // the history API returns the user's full dataset in one response).
   const [search, setSearch] = useState<string>('');
-  const [categorySearch, setCategorySearch] = useState<string>('');
 
   // Month transaction-management modal — month key comes from the clicked
   // Monthly History Table row, never from the page's filter state.
@@ -495,9 +518,8 @@ export function HistoryPage() {
 
   // Main filtration of data
   const filteredExpenses = expenses.filter(e => {
-    // Search filters — transaction name and category are independent boxes
-    if (!matchesTransactionName(e, search)) return false;
-    if (!matchesTransactionCategory(e, categorySearch)) return false;
+    // Search filter — description (note) / category name, case-insensitive
+    if (!matchesTransactionSearch(e, search)) return false;
     const date = new Date(e.expense_date);
     // Period filter
     if (!isTransactionInPeriod(e)) return false;
@@ -735,7 +757,7 @@ export function HistoryPage() {
           <p className="text-xs text-black/60">Lifetime overview and deep financial insights</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {/* Search — transaction name */}
+          {/* Search */}
           <div className="flex flex-col gap-1">
             <span className="text-[9px] font-bold text-black/40 uppercase tracking-widest">Search</span>
             <div className="relative">
@@ -743,40 +765,15 @@ export function HistoryPage() {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Transaction name..."
+                placeholder="Search transactions..."
                 aria-label="Search transactions"
-                className="bg-black/5 border border-black/5 text-xs font-semibold rounded-xl pl-9 pr-8 py-2 text-black/80 placeholder:text-black/40 placeholder:font-medium w-full sm:w-44 focus:outline-none focus:ring-2 focus:ring-violet-600/30"
+                className="bg-black/5 border border-black/5 text-xs font-semibold rounded-xl pl-9 pr-8 py-2 text-black/80 placeholder:text-black/40 placeholder:font-medium w-full sm:w-56 focus:outline-none focus:ring-2 focus:ring-violet-600/30"
               />
               {search && (
                 <button
                   type="button"
                   onClick={() => setSearch('')}
                   aria-label="Clear search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-black/40 hover:text-black hover:bg-black/5 transition-colors"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Search — category */}
-          <div className="flex flex-col gap-1">
-            <span className="text-[9px] font-bold text-black/40 uppercase tracking-widest">Category</span>
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-black/40" />
-              <input
-                value={categorySearch}
-                onChange={(e) => setCategorySearch(e.target.value)}
-                placeholder="e.g. grocery..."
-                aria-label="Search transactions by category"
-                className="bg-black/5 border border-black/5 text-xs font-semibold rounded-xl pl-9 pr-8 py-2 text-black/80 placeholder:text-black/40 placeholder:font-medium w-full sm:w-44 focus:outline-none focus:ring-2 focus:ring-violet-600/30"
-              />
-              {categorySearch && (
-                <button
-                  type="button"
-                  onClick={() => setCategorySearch('')}
-                  aria-label="Clear category search"
                   className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-black/40 hover:text-black hover:bg-black/5 transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -1129,11 +1126,11 @@ export function HistoryPage() {
         ) : (
           <div className="p-8 text-center">
             <p className="text-sm font-semibold text-black/70">
-              {search.trim() || categorySearch.trim() ? 'No matching transactions' : 'No history rows match your filters.'}
+              {search.trim() ? 'No matching transactions' : 'No history rows match your filters.'}
             </p>
-            {(search.trim() || categorySearch.trim()) && (
+            {search.trim() && (
               <p className="text-xs text-black/50 mt-1">
-                No transactions match {[search.trim() && `name “${search.trim()}”`, categorySearch.trim() && `category “${categorySearch.trim()}”`].filter(Boolean).join(' and ')}. Try a different search or clear it.
+                No transactions match “{search.trim()}”. Try a different search or clear it.
               </p>
             )}
           </div>

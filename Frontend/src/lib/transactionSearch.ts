@@ -12,8 +12,8 @@
  *
  * Three predicates are exported:
  *   - matchesTransactionSearch   — name OR category (Transactions page box)
- *   - matchesTransactionName     — description only (History page name box)
- *   - matchesTransactionCategory — category only (History page category box)
+ *   - matchesTransactionName     — description only (View modal's name box)
+ *   - matchesTransactionCategory — category only (View modal's category box)
  *
  * The canonical description column is `note` — there is no `title` column in
  * the `expenses` table, so `title` is intentionally not consulted here.
@@ -75,7 +75,7 @@ export function matchesTransactionSearch(
 }
 
 /**
- * Transaction-NAME-only predicate (History page's first search box).
+ * Transaction-NAME-only predicate (View modal's first search box).
  *
  * Matches the description (`note`) exclusively — the category name is
  * deliberately NOT consulted, so the name box and the category box stay
@@ -93,7 +93,7 @@ export function matchesTransactionName(
 }
 
 /**
- * CATEGORY-only predicate (History page's second search box).
+ * CATEGORY-only predicate (View modal's second search box).
  *
  * Matches the category name exclusively — searching "grocery" surfaces every
  * transaction filed under a Groceries-like category, regardless of what the
